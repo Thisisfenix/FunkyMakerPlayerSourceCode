@@ -91,6 +91,13 @@ namespace FunkyMakerUpdater
             string gameDir = AppDomain.CurrentDomain.BaseDirectory;
             // Navigate up from Assets/updater to game root
             gameDir = Path.GetFullPath(Path.Combine(gameDir, "..", ".."));
+
+            // Clean up previous renamed updater binary if left over from an earlier self-update
+            string? selfPath = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(selfPath))
+            {
+                try { if (File.Exists(selfPath + ".old")) File.Delete(selfPath + ".old"); } catch { }
+            }
             
             Console.WriteLine($"Game directory: {gameDir}");
 
@@ -220,12 +227,23 @@ namespace FunkyMakerUpdater
             Console.WriteLine();
         }
 
+        static bool IsExcluded(string relativePath, string? excludeDir)
+        {
+            if (string.IsNullOrEmpty(excludeDir)) return false;
+            return relativePath.Equals(excludeDir, StringComparison.OrdinalIgnoreCase) ||
+                   relativePath.StartsWith(excludeDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                   relativePath.StartsWith(excludeDir + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+
         static void CopyDirectory(string source, string destination, string? excludeDir = null)
         {
+            string? selfPath = Environment.ProcessPath;
+            string? selfFull = string.IsNullOrEmpty(selfPath) ? null : Path.GetFullPath(selfPath);
+
             foreach (var dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories))
             {
                 string relativePath = Path.GetRelativePath(source, dir);
-                if (excludeDir != null && relativePath.StartsWith(excludeDir, StringComparison.OrdinalIgnoreCase))
+                if (IsExcluded(relativePath, excludeDir))
                 {
                     Console.WriteLine($"  Skipping: {relativePath}");
                     continue;
@@ -238,12 +256,31 @@ namespace FunkyMakerUpdater
             foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
             {
                 string relativePath = Path.GetRelativePath(source, file);
-                if (excludeDir != null && relativePath.StartsWith(excludeDir, StringComparison.OrdinalIgnoreCase))
+                if (IsExcluded(relativePath, excludeDir))
                 {
                     continue;
                 }
 
                 string targetFile = Path.Combine(destination, relativePath);
+                string targetFull = Path.GetFullPath(targetFile);
+
+                if (selfFull != null && targetFull.Equals(selfFull, StringComparison.OrdinalIgnoreCase) && File.Exists(targetFull))
+                {
+                    string oldSelf = targetFull + ".old";
+                    try
+                    {
+                        if (File.Exists(oldSelf)) File.Delete(oldSelf);
+                        File.Move(targetFull, oldSelf);
+                        Console.WriteLine($"  Updating updater: {relativePath}");
+                        File.Copy(file, targetFile, overwrite: true);
+                    }
+                    catch
+                    {
+                        Console.WriteLine($"  Skipping locked updater: {relativePath}");
+                    }
+                    continue;
+                }
+
                 Console.WriteLine($"  Copying: {relativePath}");
                 File.Copy(file, targetFile, overwrite: true);
             }
