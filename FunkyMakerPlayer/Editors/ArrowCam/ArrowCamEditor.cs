@@ -26,12 +26,13 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
         private enum Phase { Loading, Ready, Error }
 
         // ── Core ─────────────────────────────────────────────────────────────
-        private readonly string _levelPath;
+        private string _levelPath;
         private readonly Texture2D _pixel;
         private readonly UiDraw _ui;
         private readonly NoteStyle? _noteStyle;
         private Phase _phase = Phase.Loading;
         private string? _error;
+        private string? _convertStatus;
         private Task? _loadTask;
 
         private FnmmLevel? _level;                 // full level as loaded (sprites, music) — for the preview
@@ -108,39 +109,87 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             _noteStyle = noteStyle;
             _prevKb = LayoutKeyboard.GetState();
             _prevMouse = PointerInput.GetState();
-            _loadTask = Task.Run(Load);
+            _loadTask = Task.Run(() => Load());
         }
 
         // ── Loading ──────────────────────────────────────────────────────────
 
-        private void Load()
+        private void Load(bool allowAutoConvert = true)
         {
             try
             {
+                bool needsConvert = false;
                 if (Directory.Exists(_levelPath))
-                    throw new Exception("Unpacked level folders are not supported yet: open it once in the Chart Editor and save it as .fnmm.");
-
-                byte[] header = new byte[2];
-                using (var fs = File.OpenRead(_levelPath)) _ = fs.Read(header, 0, 2);
-                if (header[0] != 0x50 || header[1] != 0x4B)
-                    throw new Exception("Only .fnmm / .zip levels can be edited here (this one is a RAR or another format). Save it once from the Chart Editor first.");
-
-                string dataText, sceneText, eventsText;
-                ArrowCamFile? file = null;
-                using (var zip = ZipFile.OpenRead(_levelPath))
                 {
-                    string prefix = FindPrefix(zip) ?? throw new Exception("data.json not found in the level.");
-                    if (FnmmConverter.IsOldZip(zip, prefix))
-                        throw new Exception("This level uses the old FunkyMaker format. Save it once from the Chart Editor to convert it, then come back.");
-                    dataText = ReadEntry(zip, prefix + "data.json") ?? throw new Exception("data.json not found in the level.");
-                    sceneText = ReadEntry(zip, prefix + "scene.json") ?? "{}";
-                    eventsText = ReadEntry(zip, prefix + "events.json") ?? "{\"events\":[],\"action_packs\":[]}";
-                    string? side = ReadEntry(zip, prefix + ArrowCamFile.EntryName);
-                    if (side != null)
+                    needsConvert = true;
+                }
+                else
+                {
+                    byte[] header = new byte[2];
+                    using (var fs = File.OpenRead(_levelPath)) _ = fs.Read(header, 0, 2);
+                    if (header[0] != 0x50 || header[1] != 0x4B)
+                        needsConvert = true;
+                }
+
+                string dataText = "";
+                string sceneText = "{}";
+                string eventsText = "{\"events\":[],\"action_packs\":[]}";
+                ArrowCamFile? file = null;
+
+                if (!needsConvert)
+                {
+                    try
                     {
-                        try { file = JsonSerializer.Deserialize<ArrowCamFile>(side); }
-                        catch (Exception ex) { _loadWarnings.Add($"{ArrowCamFile.EntryName} could not be read ({ex.Message}); starting with no areas."); }
+                        using var zip = ZipFile.OpenRead(_levelPath);
+                        string? prefix = FindPrefix(zip);
+                        if (prefix == null || FnmmConverter.IsOldZip(zip, prefix))
+                        {
+                            needsConvert = true;
+                        }
+                        else
+                        {
+                            dataText = ReadEntry(zip, prefix + "data.json") ?? throw new Exception("data.json not found in the level.");
+                            sceneText = ReadEntry(zip, prefix + "scene.json") ?? "{}";
+                            eventsText = ReadEntry(zip, prefix + "events.json") ?? "{\"events\":[],\"action_packs\":[]}";
+                            string? side = ReadEntry(zip, prefix + ArrowCamFile.EntryName);
+                            if (side != null)
+                            {
+                                try { file = JsonSerializer.Deserialize<ArrowCamFile>(side); }
+                                catch (Exception ex) { _loadWarnings.Add($"{ArrowCamFile.EntryName} could not be read ({ex.Message}); starting with no areas."); }
+                            }
+                        }
                     }
+                    catch (InvalidDataException)
+                    {
+                        needsConvert = true;
+                    }
+                }
+
+                if (needsConvert)
+                {
+                    if (!allowAutoConvert)
+                        throw new Exception("Converted level could not be read as a valid .fnmm archive.");
+
+                    string src = _levelPath;
+                    string target = ConvertToFnmmTargetPath(src);
+                    _convertStatus = $"Converting to {Path.GetFileName(target)}...";
+                    Console.WriteLine($"[ArrowCam] Auto-converting {src} -> {target}");
+
+                    var loaded = FnmmLoader.Load(src);
+                    if (File.Exists(target))
+                        Common.BackupManager.CreateBackupIfNeeded(target);
+                    FnmmSaver.Save(loaded, target);
+                    loaded.Sprites.Clear();
+                    loaded.LooseImages.Clear();
+                    loaded.MusicData = null;
+                    loaded = null;
+
+                    _levelPath = target;
+                    _convertStatus = null;
+                    Load(allowAutoConvert: false);
+                    if (_error == null)
+                        ShowToast($"Converted to {Path.GetFileName(target)}");
+                    return;
                 }
 
                 var docs = new LevelDocs
@@ -167,9 +216,22 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             }
             catch (Exception ex)
             {
+                _convertStatus = null;
                 _error = ex.Message;
                 Console.WriteLine($"[ArrowCam] Load error: {ex}");
             }
+        }
+
+        private static string ConvertToFnmmTargetPath(string sourcePath)
+        {
+            if (Directory.Exists(sourcePath))
+                return sourcePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + ".fnmm";
+            string ext = Path.GetExtension(sourcePath);
+            if (ext.Equals(".fnmm", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".fmp", StringComparison.OrdinalIgnoreCase) ||
+                ext.Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                return sourcePath;
+            return Path.ChangeExtension(sourcePath, ".fnmm");
         }
 
         private static string? FindPrefix(ZipArchive zip)

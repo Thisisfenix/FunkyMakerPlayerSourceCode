@@ -2223,9 +2223,12 @@ CameraSet events; no return events. This editor builds all of it from **areas**.
 - **Save**: rewrites the .fnmm in a background task (`WriteLevel`): data/scene/events JSON replaced,
   `arrowcams.json` written (dropped when there are no areas and nothing generated), every other entry
   copied (PNG/OGG re-deflated with `Fastest`), to `<path>.arrowcam.tmp` then moved over;
-  `BackupManager.CreateBackupIfNeeded` first (`mods/levels/Backups/<name>/original.fnmm`). Only ZIP
-  levels in the current format: folders, RAR and old-format zips show an error asking to save once
-  from the Chart Editor. Leaving with unsaved changes asks SAVE & EXIT / DISCARD / CANCEL.
+  `BackupManager.CreateBackupIfNeeded` first (`mods/levels/Backups/<name>/original.fnmm`). Current-format
+  ZIP levels (`.fnmm`, `.fmp`, `.fml`, `.zip`) open directly untouched; folders, RAR, wrapped archives,
+  and old-format zips are automatically converted to `.fnmm` on load via the standard `FnmmLoader.Load`
+  + `FnmmSaver.Save` pipeline (creating a sibling `.fnmm` without modifying the original `.rar`/folder,
+  or backing up before upgrading an old-format zip) and then opened normally. Leaving with unsaved
+  changes asks SAVE & EXIT / DISCARD / CANCEL.
 - **Preview** (`ArrowCamEditor.Preview.cs`): real scene + `EventProcessor` on the generated level,
   rebuilt after each regeneration. Unlike the Chart Editor preview, every note (all strumlines, as if
   hit) fires its onPress pack and `NotifyNoteHit`; a seek replays the last 3 s stopping exactly at each
@@ -3064,7 +3067,15 @@ sections linked):
   `TryPackAtlas` (streams and downscales); the gameplay render target stays at logical 720p (§7).
   Character Editor strips: 24 M px cap (§11).
 - **Threads**: fewer workers (one giant strip decode at a time, Spritemap rasterizing on 1 thread);
-  worker threads must not allocate big buffers in parallel.
+  worker threads must not allocate big buffers in parallel. For `.FML` atlas pages
+  (`FnmmSceneRenderer.LoadFmlAtlasTextures`), cap parallel page decode to `1` on 32-bit Android (and
+  `2` on 64-bit Android with ≥ 512 MB budget) because decoding four `4096×4096` pages concurrently
+  spikes ~256–512 MB. In `FmlConverter`, clear the loaded source level (`Sprites`, `LooseImages`,
+  `MusicData`) and run `FnmmSceneRenderer.ForceCompactingGc()` before verification-reloading the new
+  `.fml`, so both copies are never resident in RAM at once.
+- **Process memory reporting**: `Environment.WorkingSet` can return `0` on 32-bit Mono/Android;
+  fall back to reading RSS from `/proc/self/statm` (`rssPages * Environment.SystemPageSize`) and
+  finally `GC.GetTotalMemory(false)` (see `Game1.LevelMemory.cs`).
 - **64-bit values shared between threads** (`long`, `double`, `DateTime` ticks) are not atomic on
   32-bit ARM: use `Interlocked` / `Volatile` (e.g. `WsHubConnection._lastReceivedUtcTicks`).
 - **Low-memory modes exist and new content must respect them**: online Chart-Only mode

@@ -173,7 +173,8 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
 
             if (_phase != Phase.Ready)
             {
-                if (Pressed(Keys.Escape) || (_phase == Phase.Error && Pressed(Keys.Enter)))
+                bool converting = _phase == Phase.Loading && _convertStatus != null;
+                if (!converting && (Pressed(Keys.Escape) || (_phase == Phase.Error && Pressed(Keys.Enter))))
                     RequestBack(force: true);
                 else if (leftJust) ClickButtons(ms.Position);
                 _prevKb = kb;
@@ -409,7 +410,7 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             }
 
             _ui.Rect(sb, 0, 0, _sw, _sh, BG_DARK);
-            if (_phase == Phase.Loading) { DrawCentered(sb, "Loading Arrow Camera Editor...", Path.GetFileName(_levelPath), Color.White); return; }
+            if (_phase == Phase.Loading) { DrawCentered(sb, _convertStatus ?? "Loading Arrow Camera Editor...", Path.GetFileName(_levelPath), Color.White); return; }
             if (_phase == Phase.Error)
             {
                 DrawTopBar(sb, showActions: false);
