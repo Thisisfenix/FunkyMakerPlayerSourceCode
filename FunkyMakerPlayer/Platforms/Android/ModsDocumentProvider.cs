@@ -323,7 +323,7 @@ namespace FunkyMakerPlayer.Platforms.Android
                 var extension = Path.GetExtension(file.Name)?.ToLower();
                 mimeType = extension switch
                 {
-                    ".fnmm" => "application/octet-stream",
+                    ".fnmm" or ".fmp" or ".fml" => "application/octet-stream",
                     ".rar" => "application/x-rar-compressed",
                     ".zip" => "application/zip",
                     ".json" => "application/json",

@@ -695,6 +695,9 @@ public static class FnmmSceneRenderer
             // Decode a few pages at once (CPU), upload them on this thread. Few at a time: a 4096² page is 64MB decoded.
 #if BLAZORGL
             int batch = 1;
+#elif ANDROID
+            // Keep Android peak decode memory bounded (4x 4096² in parallel can spike ~512MB on 64-bit phones).
+            int batch = Environment.Is64BitProcess && budget >= 512L * 1024 * 1024 ? 2 : 1;
 #else
             int batch = Environment.Is64BitProcess ? Math.Clamp(Environment.ProcessorCount, 1, 4) : 1;
 #endif

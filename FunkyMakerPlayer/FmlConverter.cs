@@ -188,6 +188,7 @@ public static class FmlConverter
         string manifestJson = JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true });
 
         // ── Pass 3: save; each page is drawn, written and freed in turn ──
+        var expectedSprites = level.Sprites.Keys.ToList();
         string dest = DestinationFor(source);
         try
         {
@@ -223,13 +224,21 @@ public static class FmlConverter
                 }
             });
 
+            // Free the original level's strips/audio before loading the converted .FML back to verify,
+            // so 32-bit Android doesn't hold both the full source and converted levels in RAM at once.
+            level.Sprites.Clear();
+            level.LooseImages.Clear();
+            level.MusicData = null;
+            if (!Environment.Is64BitProcess || OperatingSystem.IsAndroid())
+                FnmmSceneRenderer.ForceCompactingGc();
+
             // Check it reads back as an .FML level with every sprite before the caller drops the original.
             progress?.Invoke(0.96f, "Comprobando el nivel convertido...");
             var back = FnmmLoader.Load(dest);
             try
             {
                 if (back.Fml == null) throw new InvalidDataException("el nivel convertido no se lee como .FML");
-                foreach (var name in level.Sprites.Keys)
+                foreach (var name in expectedSprites)
                     if (!back.Sprites.TryGetValue(name, out var s) || !back.Fml.Owns(name, s.Frames))
                         throw new InvalidDataException($"falta el sprite {name} en el nivel convertido");
             }

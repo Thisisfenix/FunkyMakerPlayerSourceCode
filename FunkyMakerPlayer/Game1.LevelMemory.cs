@@ -44,8 +44,26 @@ public partial class Game1
         if (fml != null)
             for (int i = 0; i < fml.PageCount; i++) ram += fml.GetPageBytes(i)?.LongLength ?? 0;
 
-        _memText = $"VRAM: {Mb(_memVram)} ({_memTexCount} tex)  RAM nivel: {Mb(ram)}  Proceso: {Mb(Environment.WorkingSet)}{(fml != null ? "  [.FML]" : "")}";
+        _memText = $"VRAM: {Mb(_memVram)} ({_memTexCount} tex)  RAM nivel: {Mb(ram)}  Proceso: {Mb(GetProcessMemoryBytes())}{(fml != null ? "  [.FML]" : "")}";
         return _memText;
+    }
+
+    /// <summary>Process resident memory, with /proc/self/statm + GC fallback for 32-bit Mono on Android.</summary>
+    private static long GetProcessMemoryBytes()
+    {
+        long ws = Environment.WorkingSet;
+        if (ws > 0) return ws;
+        try
+        {
+            if (System.IO.File.Exists("/proc/self/statm"))
+            {
+                string[] parts = System.IO.File.ReadAllText("/proc/self/statm").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && long.TryParse(parts[1], out long rssPages) && rssPages > 0)
+                    return rssPages * Environment.SystemPageSize;
+            }
+        }
+        catch { }
+        return GC.GetTotalMemory(false);
     }
 
     private static string Mb(long bytes) => bytes >= 1024L * 1024 * 1024
