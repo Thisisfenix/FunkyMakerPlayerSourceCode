@@ -1048,7 +1048,7 @@ public partial class FreeplayMenu
         }
         else
         {
-            const int menuCount = 6;
+            const int menuCount = 5;
 
             // Secondary buttons under the main options (mods folder / Android import)
             if (UpdateTitleButtons(rtMouse, mouseClicked))
@@ -1117,19 +1117,15 @@ public partial class FreeplayMenu
         {
             MenuAction = 3;  // Signal to open multiplayer menu
         }
-        else if (sel == 2)  // Replays (fork)
-        {
-            MenuAction = 7;  // Signal to open the replay browser
-        }
-        else if (sel == 3)  // Editors Hub (visible on main menu!)
+        else if (sel == 2)  // Editors Hub (visible on main menu!)
         {
             EditorPickerRequested = true;
         }
-        else if (sel == 4)  // Settings
+        else if (sel == 3)  // Settings
         {
             SettingsRequested = true;
         }
-        else if (sel == 5)  // Credits — fade in
+        else if (sel == 4)  // Credits — fade in
         {
             _transition   = TransitionState.CreditsIn;
             _transTimer   = 0f;
@@ -1204,7 +1200,7 @@ public partial class FreeplayMenu
             // Menu items — play modes & Editors clearly accessible on main menu
             // The same six on every platform; the extra actions (mods folder, Android import / folder
             // access) are the smaller buttons under them (FreeplayMenu.TitleButtons.cs)
-            string[] items = { "FREEPLAY", "MULTIPLAYER", "REPLAYS", "EDITORS", "SETTINGS", "CREDITS" };
+            string[] items = { "FREEPLAY", "MULTIPLAYER", "EDITORS", "SETTINGS", "CREDITS" };
 
             // Title with glow effect - scaled cleanly across 720p .. 4K
             int maxLeftTitleW = Math.Max(140, leftW - UiScale.Px(36, s));

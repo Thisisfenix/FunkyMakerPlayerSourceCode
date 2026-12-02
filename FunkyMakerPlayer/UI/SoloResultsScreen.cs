@@ -239,7 +239,7 @@ public sealed class SoloResultsScreen
             _dragging = false;
         }
 
-        if (pick == Choice.WatchReplay && ReplayPath == null) pick = Choice.None;
+        if (pick == Choice.WatchReplay) pick = Choice.None;
         if (pick == Choice.Delete)
         {
             // First press arms it, the second (within 3 s, same attempt) deletes.
@@ -378,7 +378,7 @@ public sealed class SoloResultsScreen
 
         var list = new List<(Choice C, string Label, Color Col)>();
         if (!Browse) list.Add((Choice.Retry, "RETRY", new Color(255, 215, 80)));
-        if (ReplayPath != null) list.Add((Choice.WatchReplay, "WATCH REPLAY", SickCol));
+        // Replays hidden for release
         if (Browse)
             list.Add((Choice.Delete, _deleteArmed > 0f ? "CONFIRM DELETE?" : "DELETE ATTEMPT", Worse));
         float bw = 210f * u;

@@ -267,9 +267,8 @@ public partial class FreeplayMenu
         switch (what)
         {
             case "freeplay": ExecuteMainMenuSelection(0); break;
-            case "editors": ExecuteMainMenuSelection(3); break;
-            case "credits": ExecuteMainMenuSelection(5); break;
-            case "replays": ExecuteMainMenuSelection(2); break;
+            case "editors": ExecuteMainMenuSelection(2); break;
+            case "credits": ExecuteMainMenuSelection(4); break;
             case "online": ExecuteMainMenuSelection(1); break;
 #if !ANDROID
             case "modsfolder": RunTitleButton(TitleButton.ModsFolder); break;

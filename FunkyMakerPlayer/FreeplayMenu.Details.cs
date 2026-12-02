@@ -389,8 +389,7 @@ public partial class FreeplayMenu
         DrawText(sb, score, new Vector2(r.X + lp, vy), Color.White * alpha, bigF);
 
         int sf = UiScale.FontPx(14, s);
-        string detail = $"{best.Accuracy.ToString("0.00", CultureInfo.InvariantCulture)}%   |   {best.Misses} {(best.Misses == 1 ? "miss" : "misses")}   |   {best.MaxCombo}x max combo" +
-                        (best.HasReplay ? "   |   replay" : "");
+        string detail = $"{best.Accuracy.ToString("0.00", CultureInfo.InvariantCulture)}%   |   {best.Misses} {(best.Misses == 1 ? "miss" : "misses")}   |   {best.MaxCombo}x max combo";
         float dx = r.X + lp + ssz.X + UiScale.Px(18, s);
         detail = TruncateText(detail, sf, r.Right - lp - osz.X - UiScale.Px(12, s) - dx);
         DrawText(sb, detail, new Vector2(dx, vy + (ssz.Y - MeasureText("A", sf).Y) / 2f + 2), Color.White * (0.75f * alpha), sf);
@@ -435,7 +434,7 @@ public partial class FreeplayMenu
         }
         if (PlayModifiers.RecordsBlocked)
         {
-            string warn = "Best scores and replays aren't saved";
+            string warn = "Best scores aren't saved";
             int wf = UiScale.FontPx(11, s);
             var wsz = MeasureText(warn, wf);
             if (cx + wsz.X < r.Right - lp)
