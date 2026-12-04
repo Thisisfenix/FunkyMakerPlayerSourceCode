@@ -100,6 +100,14 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             AccentColor = new Color(255, 170, 60),
             Type = EditorType.ArrowCam
         },
+        new()
+        {
+            Name = "V-SLICE MOD EXPORTER",
+            Description = "Convert any .FNMM, .FMP or .FML level into a complete FNF V-Slice mod .zip",
+            Badge = "MOD",
+            AccentColor = new Color(0, 225, 255),
+            Type = EditorType.VSliceExport
+        },
     };
 
     private static readonly string[] UPCOMING_TOOLS =
@@ -345,7 +353,7 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             int nameSize = Math.Clamp((int)(cardH * 0.28f), UiScale.FontPx(18, s), UiScale.FontPx(28, s));
             int descSize = Math.Clamp((int)(cardH * 0.17f), UiScale.FontPx(12, s), UiScale.FontPx(17, s));
             int textMaxW = r.Right - textX - UiScale.Px(40, s);
-            bool pcOnly = UI.PointerInput.IsTouch && card.Type is not (EditorType.Character or EditorType.Tools);
+            bool pcOnly = UI.PointerInput.IsTouch && card.Type is not (EditorType.Character or EditorType.Tools or EditorType.VSliceExport);
             if (pcOnly)
                 textMaxW -= UiScale.Px(110, s); // room for the "PC ONLY" tag
             while (nameSize > 10 && MeasureText(card.Name, nameSize).X > textMaxW) nameSize--;

@@ -113,10 +113,23 @@ public partial class Game1
             _inLevelSelector = true;
             _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
             _levelSelectorForArrowCam = true;
+            _levelSelectorForVSlice = false;
             _levelSelector = new Editors.Chart.LevelSelector(_pixel!, _font!, _fontRenderer,
                 title: "ARROW CAMERA EDITOR — SELECT LEVEL", allowCreate: false);
             RefreshActiveDiscordPresence(immediate: true);
             Console.WriteLine("[Game1] Opened Level Selector for the Arrow Camera Editor");
+        }
+        else if (type == Editors.EditorType.VSliceExport)
+        {
+            _inEditorPicker = false;
+            _inLevelSelector = true;
+            _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+            _levelSelectorForArrowCam = false;
+            _levelSelectorForVSlice = true;
+            _levelSelector = new Editors.Chart.LevelSelector(_pixel!, _font!, _fontRenderer,
+                title: "V-SLICE EXPORTER — SELECT LEVEL", allowCreate: false);
+            RefreshActiveDiscordPresence(immediate: true);
+            Console.WriteLine("[Game1] Opened Level Selector for V-Slice Exporter");
         }
         else if (type == Editors.EditorType.Hud)
         {
@@ -157,7 +170,7 @@ public partial class Game1
         bool savedInSession = false;
         string editedPath = FnmmPath;
         bool reuseGameplayCache = false;
-        bool fromTool = _activeEditor is Editors.ArrowCam.ArrowCamEditor; // tools return to the Hub TOOLS page
+        bool fromTool = _activeEditor is Editors.ArrowCam.ArrowCamEditor or Editors.VSliceExportScreen; // tools return to the Hub TOOLS page
         if (_activeEditor is Editors.Chart.ChartEditor ce)
         {
             savedInSession = ce.SavedInSession;
@@ -241,9 +254,10 @@ public partial class Game1
     private void ExitLevelSelector()
     {
         var target = _levelSelectorReturnTarget;
-        bool fromTool = _levelSelectorForArrowCam;
+        bool fromTool = _levelSelectorForArrowCam || _levelSelectorForVSlice;
         _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
         _levelSelectorForArrowCam = false;
+        _levelSelectorForVSlice = false;
         _inLevelSelector = false;
         _levelSelector = null;
 
@@ -306,6 +320,24 @@ public partial class Game1
 
     /// <summary>Level Selector opened from the Arrow Camera Editor card (it opens that editor, not the Chart Editor).</summary>
     private bool _levelSelectorForArrowCam;
+    private bool _levelSelectorForVSlice;
+
+    private void OpenVSliceExporter(string levelPath)
+    {
+        if (Osu.OsuLibrary.IsOsuChart(levelPath)) return;
+        _chartEditorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+        _levelSelectorForArrowCam = false;
+        _levelSelectorForVSlice = false;
+        _inLevelSelector = false;
+        _inFreeplay = false;
+        _inEditorPicker = false;
+        _inEditor = true;
+        _levelSelector = null;
+        _activeEditor = new Editors.VSliceExportScreen(GraphicsDevice, _pixel!, _font, _fontRenderer, _catTex, levelPath);
+        _editorSessionStartUtc = DateTimeOffset.UtcNow;
+        Window.Title = $"Funky Maker V-Slice Exporter — {Path.GetFileName(levelPath)}";
+        RefreshActiveDiscordPresence(immediate: true);
+    }
 
     private void OpenArrowCamEditor(string levelPath)
     {

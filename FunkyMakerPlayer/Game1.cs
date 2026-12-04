@@ -1970,6 +1970,8 @@ public partial class Game1 : Game
             {
                 if (_levelSelectorForArrowCam)
                     OpenArrowCamEditor(_levelSelector.SelectedLevelPath);
+                else if (_levelSelectorForVSlice)
+                    OpenVSliceExporter(_levelSelector.SelectedLevelPath);
                 else
                     OpenChartEditor(_levelSelector.SelectedLevelPath, _levelSelectorReturnTarget);
             }
