@@ -41,6 +41,77 @@ public static class VSliceExporter
         public void Dispose() => Image?.Dispose();
     }
 
+    private sealed class HudSpriteSpec
+    {
+        public string Name { get; set; } = "";
+        public string AssetPath { get; set; } = "";
+        public bool IsAnim { get; set; }
+        public string StartAnim { get; set; } = "idle";
+        public List<(string Name, string Prefix, int Fps, bool Looped)> Anims { get; set; } = new();
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double ScaleX { get; set; } = 1.0;
+        public double ScaleY { get; set; } = 1.0;
+        public bool FlipX { get; set; }
+        public bool IsPixel { get; set; }
+        public double Alpha { get; set; } = 1.0;
+        public bool Visible { get; set; } = true;
+        public int R { get; set; } = 255;
+        public int G { get; set; } = 255;
+        public int B { get; set; } = 255;
+    }
+
+    private sealed class InitialTargetState
+    {
+        public string Kind { get; set; } = "";
+        public string Name { get; set; } = "";
+        public bool Visible { get; set; } = true;
+        public double Alpha { get; set; } = 1.0;
+        public int R { get; set; } = 255;
+        public int G { get; set; } = 255;
+        public int B { get; set; } = 255;
+    }
+
+    private sealed class ExtraCharSpec
+    {
+        public string Name { get; set; } = "";
+        public string CharId { get; set; } = "";
+        public double FeetX { get; set; }
+        public double FeetY { get; set; }
+        public int ZIndex { get; set; }
+        public double ScrollX { get; set; } = 1.0;
+        public double ScrollY { get; set; } = 1.0;
+        public bool Visible { get; set; } = true;
+        public double Alpha { get; set; } = 1.0;
+        public int R { get; set; } = 255;
+        public int G { get; set; } = 255;
+        public int B { get; set; } = 255;
+    }
+
+    private sealed class SwapCharInfo
+    {
+        public string CharId { get; set; } = "";
+        public float OrigW { get; set; }
+        public float OrigH { get; set; }
+        public float EffOX { get; set; }
+        public float EffOY { get; set; }
+        public float AvgScale { get; set; }
+    }
+
+    private sealed class SwapPropInfo
+    {
+        public string AssetPath { get; set; } = "";
+        public bool IsAnim { get; set; }
+        public int OrigW { get; set; }
+        public int OrigH { get; set; }
+        public float AnimScale { get; set; } = 1f;
+        public float AnimOffX { get; set; }
+        public float AnimOffY { get; set; }
+        public float AtlasDownscale { get; set; } = 1f;
+        public bool IsPixel { get; set; }
+        public List<(string Name, string Prefix, int Fps, bool Looped)> Anims { get; set; } = new();
+    }
+
     /// <summary>
     /// Builds a complete V-Slice mod .zip in memory (including all sprites, characters,
     /// props, loose images, icons, audio, chart, metadata, and camera events).
@@ -109,7 +180,8 @@ public static class VSliceExporter
                 }
 
                 var exportedSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var sprToCharId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var charSwaps = new Dictionary<(int ObjIdx, string SprName), SwapCharInfo>();
+                var sprToCharInfo = new Dictionary<string, SwapCharInfo>(StringComparer.OrdinalIgnoreCase);
 
                 int playerObjIdx = level.Scene.Objects.FindIndex(o => (int)o.StrumLine == 0 && o.Visible && !string.IsNullOrWhiteSpace(o.Spr));
                 if (playerObjIdx < 0) playerObjIdx = level.Scene.Objects.FindIndex(o => (int)o.StrumLine == 0 && !string.IsNullOrWhiteSpace(o.Spr));
@@ -122,9 +194,19 @@ public static class VSliceExporter
                 var oppObj = oppObjIdx >= 0 ? level.Scene.Objects[oppObjIdx] : null;
                 var gfObj = gfObjIdx >= 0 ? level.Scene.Objects[gfObjIdx] : null;
 
-                string playerCharId = playerObj != null ? $"{slug}-bf" : "bf";
-                string oppCharId = oppObj != null ? $"{slug}-dad" : "dad";
-                string gfCharId = gfObj != null ? $"{slug}-gf" : "";
+                var usedCharIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string MakeUniqueCharId(string? sprName, string fallbackRole)
+                {
+                    string baseId = $"{slug}-{ToSlug(string.IsNullOrWhiteSpace(sprName) ? fallbackRole : sprName)}";
+                    string id = baseId;
+                    int n = 2;
+                    while (!usedCharIds.Add(id)) id = $"{baseId}-{n++}";
+                    return id;
+                }
+
+                string playerCharId = playerObj != null ? MakeUniqueCharId(playerObj.Spr, "player") : "bf";
+                string oppCharId = oppObj != null ? MakeUniqueCharId(oppObj.Spr, "opponent") : "dad";
+                string gfCharId = gfObj != null ? MakeUniqueCharId(gfObj.Spr, "gf") : "";
 
                 float bpm = level.Data.EffectiveBpm > 0 ? level.Data.EffectiveBpm : 120f;
                 const float WorldToVSlice = 1280f / 1920f; // FMM 1920x1080 -> V-Slice 1280x720
@@ -135,29 +217,37 @@ public static class VSliceExporter
                     await Report(0.24f, $"Exportando personaje jugador ({playerObj.Spr})...");
                     bfMetrics = ExportCharacter(zip, level, fmlPages, playerObj.Spr, playerObj.GetScale(), playerCharId, isPlayer: true, bpm, level.Scene.Icons.ElementAtOrDefault(1), WorldToVSlice);
                     exportedSprites.Add(playerObj.Spr);
-                    sprToCharId[playerObj.Spr] = playerCharId;
+                    var info = new SwapCharInfo { CharId = playerCharId, OrigW = bfMetrics.OrigW, OrigH = bfMetrics.OrigH, EffOX = bfMetrics.EffOX, EffOY = bfMetrics.EffOY, AvgScale = bfMetrics.AvgScale };
+                    charSwaps[(playerObjIdx, playerObj.Spr)] = info;
+                    sprToCharInfo[playerObj.Spr] = info;
                 }
                 if (oppObj != null)
                 {
                     await Report(0.34f, $"Exportando oponente ({oppObj.Spr})...");
                     dadMetrics = ExportCharacter(zip, level, fmlPages, oppObj.Spr, oppObj.GetScale(), oppCharId, isPlayer: false, bpm, level.Scene.Icons.ElementAtOrDefault(0), WorldToVSlice);
                     exportedSprites.Add(oppObj.Spr);
-                    sprToCharId[oppObj.Spr] = oppCharId;
+                    var info = new SwapCharInfo { CharId = oppCharId, OrigW = dadMetrics.OrigW, OrigH = dadMetrics.OrigH, EffOX = dadMetrics.EffOX, EffOY = dadMetrics.EffOY, AvgScale = dadMetrics.AvgScale };
+                    charSwaps[(oppObjIdx, oppObj.Spr)] = info;
+                    sprToCharInfo[oppObj.Spr] = info;
                 }
                 if (gfObj != null)
                 {
                     await Report(0.42f, $"Exportando GF ({gfObj.Spr})...");
                     gfMetrics = ExportCharacter(zip, level, fmlPages, gfObj.Spr, gfObj.GetScale(), gfCharId, isPlayer: false, bpm, null, WorldToVSlice);
                     exportedSprites.Add(gfObj.Spr);
-                    sprToCharId[gfObj.Spr] = gfCharId;
+                    var info = new SwapCharInfo { CharId = gfCharId, OrigW = gfMetrics.OrigW, OrigH = gfMetrics.OrigH, EffOX = gfMetrics.EffOX, EffOY = gfMetrics.EffOY, AvgScale = gfMetrics.AvgScale };
+                    charSwaps[(gfObjIdx, gfObj.Spr)] = info;
+                    sprToCharInfo[gfObj.Spr] = info;
                 }
 
                 foreach (var ic in level.Scene.Icons)
                     if (!string.IsNullOrWhiteSpace(ic)) exportedSprites.Add(ic);
 
                 // Export any extra icons referenced by BarIconChange events (including ActionPacks)
-                // and collect target object info for ObjectSpriteSet character swaps
-                var swapCharMeta = new Dictionary<string, (Vec2 Scale, bool IsPlayer, int ObjIdx, string Kind)>(StringComparer.OrdinalIgnoreCase);
+                // and collect EVERY (objIdx, sprite) referenced by ObjectSpriteSet
+                var swapCharRequests = new List<(int ObjIdx, string SprName, Vec2 Scale, bool IsPlayer)>();
+                var swapCharReqSeen = new HashSet<(int, string)>();
+                var swapPropSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var a in EnumerateAllActions(level))
                 {
                     if (a.Type == "BarIconChange" && !string.IsNullOrWhiteSpace(a.Props.Sprite))
@@ -170,12 +260,22 @@ public static class VSliceExporter
                     else if (a.Type == "ObjectSpriteSet" && !string.IsNullOrWhiteSpace(a.Props.Sprite))
                     {
                         int oi = (int)(a.Props.Object ?? -1f);
-                        if (oi >= 0 && oi < level.Scene.Objects.Count && !swapCharMeta.ContainsKey(a.Props.Sprite))
+                        if (oi >= 0 && oi < level.Scene.Objects.Count)
                         {
                             var scObj = level.Scene.Objects[oi];
-                            if (oi == playerObjIdx) swapCharMeta[a.Props.Sprite] = (scObj.GetScale(), true, oi, "bf");
-                            else if (oi == oppObjIdx) swapCharMeta[a.Props.Sprite] = (scObj.GetScale(), false, oi, "dad");
-                            else if (oi == gfObjIdx) swapCharMeta[a.Props.Sprite] = (scObj.GetScale(), false, oi, "gf");
+                            bool isCharObj = oi == playerObjIdx || oi == oppObjIdx || oi == gfObjIdx ||
+                                ((int)scObj.StrumLine >= 0 && !scObj.Fixed && level.Sprites.TryGetValue(scObj.Spr, out var initSp) && initSp.Def.Data.Count >= 4);
+                            if (isCharObj)
+                            {
+                                string keySpr = a.Props.Sprite;
+                                if (swapCharReqSeen.Add((oi, keySpr.ToLowerInvariant())))
+                                    swapCharRequests.Add((oi, keySpr, scObj.GetScale(), oi == playerObjIdx || (int)scObj.StrumLine == 0));
+                            }
+                            else
+                            {
+                                swapPropSprites.Add(a.Props.Sprite);
+                                if (!string.IsNullOrWhiteSpace(scObj.Spr)) swapPropSprites.Add(scObj.Spr);
+                            }
                         }
                     }
                 }
@@ -185,11 +285,56 @@ public static class VSliceExporter
                 if (playerObjIdx >= 0) objTargets[playerObjIdx] = ("bf", "boyfriend", bfMetrics.OrigW, bfMetrics.OrigH, bfMetrics.EffOX, bfMetrics.EffOY, 1f);
                 if (oppObjIdx >= 0) objTargets[oppObjIdx] = ("dad", "dad", dadMetrics.OrigW, dadMetrics.OrigH, dadMetrics.EffOX, dadMetrics.EffOY, 1f);
                 if (gfObjIdx >= 0) objTargets[gfObjIdx] = ("gf", "gf", gfMetrics.OrigW, gfMetrics.OrigH, gfMetrics.EffOX, gfMetrics.EffOY, 1f);
-                var hiddenProps = new List<string>();
+                var initialStates = new List<InitialTargetState>();
                 var singingProps = new List<string>();
-                ExportStage(zip, level, fmlPages, slug, songTitle, playerObj, oppObj, gfObj, playerObjIdx, oppObjIdx, gfObjIdx, bfMetrics, dadMetrics, gfMetrics, bpm, WorldToVSlice, exportedSprites, objTargets, hiddenProps, singingProps);
+                var hudSprites = new List<HudSpriteSpec>();
+                var extraChars = new List<ExtraCharSpec>();
 
-                // Export ALL remaining sprites in level.Sprites (event swaps, alternate chars, HUD sprites, etc.)
+                static void TryAddCharInitialState(List<InitialTargetState> states, string kind, SceneObject? obj)
+                {
+                    if (obj == null) return;
+                    int r = Math.Clamp((int)Math.Round(obj.Color?.R ?? 255f), 0, 255);
+                    int g = Math.Clamp((int)Math.Round(obj.Color?.G ?? 255f), 0, 255);
+                    int b = Math.Clamp((int)Math.Round(obj.Color?.B ?? 255f), 0, 255);
+                    double alpha = Math.Round(obj.Opacity ?? 1f, 3);
+                    if (!obj.Visible || alpha < 0.999 || r < 255 || g < 255 || b < 255)
+                    {
+                        states.Add(new InitialTargetState { Kind = kind, Name = kind, Visible = obj.Visible, Alpha = alpha, R = r, G = g, B = b });
+                    }
+                }
+                TryAddCharInitialState(initialStates, "bf", playerObj);
+                TryAddCharInitialState(initialStates, "dad", oppObj);
+                TryAddCharInitialState(initialStates, "gf", gfObj);
+
+                ExportStage(zip, level, fmlPages, slug, songTitle, playerObj, oppObj, gfObj, playerObjIdx, oppObjIdx, gfObjIdx, bfMetrics, dadMetrics, gfMetrics, bpm, WorldToVSlice, exportedSprites, objTargets, initialStates, singingProps, hudSprites, extraChars, usedCharIds, charSwaps, sprToCharInfo);
+
+                // Explicitly export EVERY (objIdx, sprName) character swap requested by ObjectSpriteSet
+                // (even if sprName was already used by another object or has < 4 animations!)
+                for (int si = 0; si < swapCharRequests.Count; si++)
+                {
+                    var req = swapCharRequests[si];
+                    if (charSwaps.ContainsKey((req.ObjIdx, req.SprName))) continue;
+                    string swapId = MakeUniqueCharId(req.SprName, $"swap{si}");
+                    var m = ExportCharacter(zip, level, fmlPages, req.SprName, req.Scale, swapId, isPlayer: req.IsPlayer, bpm, null, WorldToVSlice);
+                    if (m.OrigW > 0f)
+                    {
+                        var info = new SwapCharInfo { CharId = swapId, OrigW = m.OrigW, OrigH = m.OrigH, EffOX = m.EffOX, EffOY = m.EffOY, AvgScale = m.AvgScale };
+                        charSwaps[(req.ObjIdx, req.SprName)] = info;
+                        if (!sprToCharInfo.ContainsKey(req.SprName)) sprToCharInfo[req.SprName] = info;
+                        exportedSprites.Add(req.SprName);
+                    }
+                }
+
+                // Explicitly export EVERY prop/HUD swap requested by ObjectSpriteSet
+                var swapPropAssets = new Dictionary<string, SwapPropInfo>(StringComparer.OrdinalIgnoreCase);
+                foreach (var spName in swapPropSprites)
+                {
+                    var res = ExportExtraSpriteToStage(zip, level, fmlPages, slug, spName, bpm);
+                    if (res != null) swapPropAssets[spName] = res;
+                    exportedSprites.Add(spName);
+                }
+
+                // Export ALL remaining unreferenced sprites in level.Sprites
                 var remaining = level.Sprites.Keys.Where(k => !exportedSprites.Contains(k)).ToList();
                 for (int ri = 0; ri < remaining.Count; ri++)
                 {
@@ -197,22 +342,17 @@ public static class VSliceExporter
                     float pct = 0.62f + 0.22f * ((float)(ri + 1) / Math.Max(1, remaining.Count));
                     await Report(pct, $"Exportando sprite extra ({ri + 1}/{remaining.Count}): {sprName}");
 
-                    if (level.Sprites.TryGetValue(sprName, out var pair) && (swapCharMeta.ContainsKey(sprName) || pair.Def.Data.Count >= 4))
+                    if (level.Sprites.TryGetValue(sprName, out var pair) && pair.Def.Data.Count >= 4)
                     {
-                        string extraCharId = $"{slug}-{ToSlug(sprName)}";
-                        (Vec2 Scale, bool IsPlayer, int ObjIdx, string Kind) meta = swapCharMeta.TryGetValue(sprName, out var m)
-                            ? m
-                            : (oppObj?.GetScale() ?? new Vec2 { X = 1f, Y = 1f }, false, oppObjIdx, "dad");
-                        var baseMetrics = meta.Kind == "bf" ? bfMetrics : (meta.Kind == "gf" ? gfMetrics : dadMetrics);
-                        var targetSceneObj = meta.ObjIdx >= 0 && meta.ObjIdx < level.Scene.Objects.Count
-                            ? level.Scene.Objects[meta.ObjIdx]
-                            : oppObj;
-                        ExportCharacter(zip, level, fmlPages, sprName, meta.Scale, extraCharId, isPlayer: meta.IsPlayer, bpm, null, WorldToVSlice, baseMetrics, targetSceneObj);
-                        sprToCharId[sprName] = extraCharId;
+                        string extraCharId = MakeUniqueCharId(sprName, $"char{ri}");
+                        var m = ExportCharacter(zip, level, fmlPages, sprName, oppObj?.GetScale() ?? new Vec2 { X = 1f, Y = 1f }, extraCharId, isPlayer: false, bpm, null, WorldToVSlice);
+                        if (m.OrigW > 0f)
+                            sprToCharInfo[sprName] = new SwapCharInfo { CharId = extraCharId, OrigW = m.OrigW, OrigH = m.OrigH, EffOX = m.EffOX, EffOY = m.EffOY, AvgScale = m.AvgScale };
                     }
                     else
                     {
-                        ExportExtraSpriteToStage(zip, level, fmlPages, slug, sprName, bpm);
+                        var res = ExportExtraSpriteToStage(zip, level, fmlPages, slug, sprName, bpm);
+                        if (res != null) swapPropAssets[sprName] = res;
                     }
                     exportedSprites.Add(sprName);
                 }
@@ -240,6 +380,19 @@ public static class VSliceExporter
                     songs = new[] { slug }
                 });
 
+                // Compute smart Freeplay previewStart from first note (so preview doesn't play intro silence)
+                int previewStartMs = 0;
+                double firstNoteSec = double.MaxValue;
+                foreach (var slLanes in level.Data.Strumlines)
+                    foreach (var laneNotes in slLanes)
+                        foreach (var fn in laneNotes)
+                        {
+                            double sec = level.Data.ToSeconds(fn.Start);
+                            if (sec >= 0 && sec < firstNoteSec) firstNoteSec = sec;
+                        }
+                if (firstNoteSec < double.MaxValue && firstNoteSec > 1.0)
+                    previewStartMs = (int)Math.Round(Math.Max(0.0, firstNoteSec - 0.5) * 1000.0);
+
                 WriteJson(zip, $"data/songs/{slug}/{slug}-metadata.json", new
                 {
                     version = "2.2.4",
@@ -248,8 +401,8 @@ public static class VSliceExporter
                     charter = "FunkyMakerPlayer",
                     generatedBy = "Friday Night Funkin' - v0.5.0",
                     timeFormat = "ms",
-                    previewStart = 0,
-                    previewEnd = 15000,
+                    previewStart = previewStartMs,
+                    previewEnd = previewStartMs + 15000,
                     offsets = new
                     {
                         instrumental = 0,
@@ -295,12 +448,12 @@ public static class VSliceExporter
                 var extraSingEvents = new List<(double TimeMs, object EventObj)>();
                 var data = level.Data;
 
-                // Map extra strumlines (sl >= 2) to their scene character targets so they sing their own notes
+                // Map extra singers (sl >= 2, OR secondary extraChars on sl == 0/1) so they sing their own notes
                 var strumTargets = new Dictionary<int, List<(string Kind, string Name)>>();
                 for (int oi = 0; oi < level.Scene.Objects.Count; oi++)
                 {
                     int sl = (int)level.Scene.Objects[oi].StrumLine;
-                    if (sl >= 2 && objTargets.TryGetValue(oi, out var tgt))
+                    if (objTargets.TryGetValue(oi, out var tgt) && (sl >= 2 || tgt.Kind == "extraChar"))
                     {
                         if (!strumTargets.TryGetValue(sl, out var list))
                         {
@@ -314,6 +467,8 @@ public static class VSliceExporter
                 // Psych-style multi-strumline merge:
                 // sl == 0 -> Player strumline (lanes 0..3)
                 // sl >= 1 -> Opponent strumline (lanes 4..7), deduplicated, while sl >= 2 characters sing their own notes
+                var usedNotePacks = new HashSet<int>();
+                var autoCamNotes = new List<(double TimeMs, int StrumLine)>();
                 for (int sl = 0; sl < data.Strumlines.Count; sl++)
                 {
                     int baseLane = sl == 0 ? 0 : 4;
@@ -325,21 +480,43 @@ public static class VSliceExporter
                             double tMs = Math.Max(0, Math.Round(data.ToSeconds(n.Start) * 1000.0, 2));
                             double lMs = Math.Max(0, Math.Round(data.ToSeconds(n.Duration) * 1000.0, 2));
                             int dir = baseLane + lane;
+                            if (sl == 0 || sl == 1) autoCamNotes.Add((tMs, sl));
+
+                            int onPress = n.Props != null ? (int)Math.Round(n.Props.OnPressEvent) : -1;
+                            int onMiss = n.Props != null ? (int)Math.Round(n.Props.OnMissEvent) : -1;
+                            bool isNeg = n.Props?.IsNegative ?? false;
+                            if (onPress >= 0 && onPress < level.Events.ActionPacks.Count) usedNotePacks.Add(onPress);
+                            else onPress = -1;
+                            if (onMiss >= 0 && onMiss < level.Events.ActionPacks.Count) usedNotePacks.Add(onMiss);
+                            else onMiss = -1;
+
+                            string noteKind = "";
+                            if (onPress >= 0 || onMiss >= 0 || isNeg)
+                            {
+                                var kParts = new List<string> { "fmm" };
+                                if (onPress >= 0) kParts.Add($"p{onPress}");
+                                if (onMiss >= 0) kParts.Add($"m{onMiss}");
+                                if (isNeg) kParts.Add("neg");
+                                noteKind = string.Join("_", kParts);
+                            }
+
                             if (seenNotes.Add(((long)Math.Round(tMs), dir)))
                             {
-                                chartNotes.Add(new Dictionary<string, object>
+                                var noteDict = new Dictionary<string, object>
                                 {
                                     ["t"] = tMs,
                                     ["d"] = dir,
                                     ["l"] = lMs,
                                     ["p"] = Array.Empty<object>()
-                                });
+                                };
+                                if (!string.IsNullOrEmpty(noteKind)) noteDict["k"] = noteKind;
+                                chartNotes.Add(noteDict);
                             }
-                            if (sl >= 2 && strumTargets.TryGetValue(sl, out var singers))
+                            if (strumTargets.TryGetValue(sl, out var singers))
                             {
                                 foreach (var (sKind, sName) in singers)
                                 {
-                                    string animName = sKind == "prop" ? $"anim_{lane + 1}" : CharAnimNames[lane + 1];
+                                    string animName = (sKind == "prop" || sKind == "hud") ? $"anim_{lane + 1}" : CharAnimNames[lane + 1];
                                     extraSingEvents.Add((tMs, new
                                     {
                                         t = tMs,
@@ -358,19 +535,91 @@ public static class VSliceExporter
                 });
 
                 var chartEvents = new List<object>();
-                float lastCamScale = level.Scene.Cameras.Count > 0 && level.Scene.Cameras[0].Scale > 0
-                    ? level.Scene.Cameras[0].Scale
+                var curObjTransform = new Dictionary<int, (Vec2 Pos, Vec2 Scale)>();
+                for (int oi = 0; oi < level.Scene.Objects.Count; oi++)
+                    curObjTransform[oi] = (level.Scene.Objects[oi].GetPosition(), level.Scene.Objects[oi].GetScale());
+
+                int defaultCamIdx = level.Scene.Cameras.Count >= 2 ? 1 : 0;
+                float lastCamScale = level.Scene.Cameras.Count > 0 && level.Scene.Cameras[defaultCamIdx].Scale > 0
+                    ? level.Scene.Cameras[defaultCamIdx].Scale
                     : 1f;
+                var camModeRanges = new List<(double TimeMs, bool IsAuto)>();
+                bool hasManualCameraEvent = false;
                 foreach (var ev in level.Events.Events.OrderBy(e => e.Time))
                 {
                     double tMs = Math.Max(0, Math.Round(data.ToSeconds(ev.Time) * 1000.0, 2));
                     bool hasExplicitZoom = ev.Actions.Any(a => a.Type == "CameraZoom");
                     foreach (var act in ev.Actions)
                     {
-                        EmitVSliceAction(level, chartEvents, objTargets, sprToCharId, playerObj, oppObj, bpm, WorldToVSlice, tMs, act, 0, ref lastCamScale, skipCameraSetZoom: hasExplicitZoom);
+                        if (act.Type == "CameraSet")
+                        {
+                            bool isAuto = string.Equals(act.Props.Mode, "auto", StringComparison.OrdinalIgnoreCase);
+                            camModeRanges.Add((tMs, isAuto));
+                            if (!isAuto) hasManualCameraEvent = true;
+                        }
+                        EmitVSliceAction(level, slug, chartEvents, objTargets, charSwaps, sprToCharInfo, swapPropAssets, curObjTransform, playerObj, oppObj, bpm, WorldToVSlice, tMs, act, 0, ref lastCamScale, skipCameraSetZoom: hasExplicitZoom);
                     }
                 }
-                if (extraSingEvents.Count > 0)
+
+                // Auto-camera generation for levels without CameraSet events (or during mode="auto" segments)
+                var autoCamEvents = new List<(double TimeMs, object EventObj)>();
+                if (level.Scene.Cameras.Count >= 2 && (!hasManualCameraEvent || camModeRanges.Any(r => r.IsAuto)))
+                {
+                    autoCamNotes.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
+                    int lastAutoSl = -1;
+                    double lastSwitchMs = -9999.0;
+                    int rangeIdx = 0;
+                    bool isAutoNow = true;
+                    foreach (var (noteT, noteSl) in autoCamNotes)
+                    {
+                        while (rangeIdx < camModeRanges.Count && camModeRanges[rangeIdx].TimeMs <= noteT)
+                        {
+                            isAutoNow = camModeRanges[rangeIdx].IsAuto;
+                            rangeIdx++;
+                        }
+                        if (!isAutoNow) { lastAutoSl = -1; continue; }
+                        if (noteSl == lastAutoSl) { lastSwitchMs = noteT; continue; }
+                        if (lastAutoSl >= 0 && (noteT - lastSwitchMs) < 350.0) continue;
+
+                        lastAutoSl = noteSl;
+                        lastSwitchMs = noteT;
+                        int targetCamIdx = noteSl == 0 ? 1 : 0;
+                        if (targetCamIdx >= level.Scene.Cameras.Count) targetCamIdx = 0;
+                        var cam = level.Scene.Cameras[targetCamIdx];
+                        autoCamEvents.Add((noteT, new
+                        {
+                            t = noteT,
+                            e = "FocusCamera",
+                            v = new
+                            {
+                                @char = -1,
+                                x = Math.Round(cam.X * WorldToVSlice, 1),
+                                y = Math.Round(cam.Y * WorldToVSlice, 1),
+                                duration = 4,
+                                ease = "CLASSIC"
+                            }
+                        }));
+                    }
+                }
+                else if (level.Scene.Cameras.Count == 1 && !hasManualCameraEvent)
+                {
+                    var cam0 = level.Scene.Cameras[0];
+                    autoCamEvents.Add((0.0, new
+                    {
+                        t = 0.0,
+                        e = "FocusCamera",
+                        v = new
+                        {
+                            @char = -1,
+                            x = Math.Round(cam0.X * WorldToVSlice, 1),
+                            y = Math.Round(cam0.Y * WorldToVSlice, 1),
+                            duration = 4,
+                            ease = "INSTANT"
+                        }
+                    }));
+                }
+
+                if (extraSingEvents.Count > 0 || autoCamEvents.Count > 0)
                 {
                     var merged = new List<(double T, object Ev)>();
                     foreach (var ce in chartEvents)
@@ -380,16 +629,26 @@ public static class VSliceExporter
                         merged.Add((tVal, ce));
                     }
                     merged.AddRange(extraSingEvents);
+                    merged.AddRange(autoCamEvents);
                     merged.Sort((a, b) => a.T.CompareTo(b.T));
                     chartEvents = merged.Select(x => x.Ev).ToList();
                 }
 
-                // Emit Stage script (scripts/stages/<slug>.hxc) for initial visibility & FMM events
+                // Pre-translate any ActionPacks referenced by note onPressEvent / onMissEvent
+                var notePackActions = new Dictionary<int, List<object>>();
+                foreach (int packIdx in usedNotePacks.OrderBy(i => i))
+                {
+                    var packList = new List<object>();
+                    float dummyScale = lastCamScale;
+                    var packTransform = new Dictionary<int, (Vec2 Pos, Vec2 Scale)>(curObjTransform);
+                    foreach (var act in level.Events.ActionPacks[packIdx].Actions)
+                        EmitVSliceAction(level, slug, packList, objTargets, charSwaps, sprToCharInfo, swapPropAssets, packTransform, playerObj, oppObj, bpm, WorldToVSlice, 0.0, act, 0, ref dummyScale, skipCameraSetZoom: false);
+                    notePackActions[packIdx] = packList;
+                }
+
+                // Emit Stage script (scripts/stages/<slug>.hxc) for initial state, extra characters, HUD sprites, note packs & FMM events
                 // (Official FNF v0.8.1 pattern used by sserafim.hxc & tankmanBattlefieldErect.hxc)
-                WriteText(zip, $"scripts/stages/{slug}.hxc", BuildFmmStageScript(slug, hiddenProps, singingProps,
-                    hideBf: playerObj != null && !playerObj.Visible,
-                    hideDad: oppObj != null && !oppObj.Visible,
-                    hideGf: gfObj != null && !gfObj.Visible));
+                WriteText(zip, $"scripts/stages/{slug}.hxc", BuildFmmStageScript(slug, initialStates, singingProps, hudSprites, extraChars, notePackActions));
 
                 double scrollSpeed = Math.Round(Math.Clamp((data.Speed > 0 ? data.Speed : 1f) * 2.2f, 2.2f, 5.0f), 2);
                 WriteJson(zip, $"data/songs/{slug}/{slug}-chart.json", new
@@ -470,9 +729,9 @@ public static class VSliceExporter
             // In FMM, Loop=true on character animations means "auto-return to idle after playing once"
             // (and idle is re-triggered by V-Slice danceEvery=1), so V-Slice looped must be false
             bool vsliceLooped = false;
-            // In V-Slice, idle offset is [0,0]; other poses shift relative to idle's FMM origin offset
-            float ox = ai == 0 ? 0f : (effOX - idleEffOX) * avgScale;
-            float oy = ai == 0 ? 0f : (effOY - idleEffOY) * avgScale;
+            // In V-Slice, anim offsets are in UNSCALED sprite pixels (V-Slice multiplies them by character.scale)
+            float ox = ai == 0 ? 0f : (effOX - idleEffOX);
+            float oy = ai == 0 ? 0f : (effOY - idleEffOY);
 
             animGroups.Add((
                 animName,
@@ -487,52 +746,65 @@ public static class VSliceExporter
 
         try
         {
-            var (pngBytes, xmlText) = PackSparrowAtlas($"{charId}.png", animGroups.Select(g => (g.Prefix, g.Frames)).ToList());
-            WriteBytes(zip, $"images/characters/{charId}.png", pngBytes);
-            WriteText(zip, $"images/characters/{charId}.xml", xmlText);
+            // Partition animations into 4096x4096 pages WITHOUT downscaling (V-Slice Issue #6176: >4096px turns black).
+            // If 2+ pages are needed, use V-Slice's native "renderType": "multisparrow" so sprites stay 100% full-res!
+            var pages = PartitionAnimGroupsForAtlas(animGroups.Select(g => (g.Prefix, g.Frames)).ToList(), 4096);
+            bool isMultiSparrow = pages.Count > 1;
+            var animAssetPath = new Dictionary<string, string>(StringComparer.Ordinal);
+            float page0Downscale = 1f;
 
-            var animJson = animGroups.Select(g => new
+            for (int pi = 0; pi < pages.Count; pi++)
             {
-                name = g.Prefix,
-                prefix = $"{g.Prefix}_",
-                frameRate = (int)Math.Round(g.Fps),
-                looped = g.Loop,
-                offsets = g.Offsets
-            }).ToList();
-
-            // If this is a swapped character sprite (ObjectSpriteSet), align its feet to the exact
-            // FMM anchor position relative to the base character's feet in stage.json
-            double globalOffX = 0.0, globalOffY = 0.0;
-            if (alignToBaseMetrics is { OrigW: > 0f } bm && alignObj != null && idleOrigW > 0f)
-            {
-                float baseTopX = -bm.EffOX * bm.AvgScale;
-                float baseTopY = -bm.EffOY * bm.AvgScale;
-                float baseFeetX = baseTopX + (bm.OrigW * bm.AvgScale) * 0.5f;
-                float baseFeetY = baseTopY + (bm.OrigH * bm.AvgScale);
-
-                float newTopX = -idleEffOX * avgScale;
-                float newTopY = -idleEffOY * avgScale;
-                float newFeetX = newTopX + (idleOrigW * avgScale) * 0.5f;
-                float newFeetY = newTopY + (idleOrigH * avgScale);
-
-                globalOffX = Math.Round(newFeetX - baseFeetX, 1);
-                globalOffY = Math.Round(newFeetY - baseFeetY, 1);
+                string pageId = pi == 0 ? charId : $"{charId}_p{pi}";
+                string pageAssetPath = $"characters/{pageId}";
+                var (pngBytes, xmlText, ds) = PackSparrowAtlas($"{pageId}.png", pages[pi]);
+                if (pi == 0) page0Downscale = ds;
+                WriteBytes(zip, $"images/{pageAssetPath}.png", pngBytes);
+                WriteText(zip, $"images/{pageAssetPath}.xml", xmlText);
+                foreach (var (pref, _) in pages[pi])
+                    animAssetPath[pref] = pageAssetPath;
             }
 
+            var animJson = animGroups.Select(g =>
+            {
+                var d = new Dictionary<string, object>
+                {
+                    ["name"] = g.Prefix,
+                    ["prefix"] = $"{g.Prefix}_",
+                    ["frameRate"] = (int)Math.Round(g.Fps),
+                    ["looped"] = g.Loop,
+                    ["offsets"] = new[] { MathF.Round(g.Offsets[0] * page0Downscale, 1), MathF.Round(g.Offsets[1] * page0Downscale, 1) }
+                };
+                if (isMultiSparrow && animAssetPath.TryGetValue(g.Prefix, out var ap) && ap != $"characters/{charId}")
+                    d["assetPath"] = ap;
+                return (object)d;
+            }).ToList();
+
+            // Playable characters need firstDeath / deathLoop / deathConfirm so V-Slice GameOverSubState never freezes
+            if (isPlayer)
+            {
+                string deathPrefix = $"{animGroups[0].Prefix}_";
+                animJson.Add(new { name = "firstDeath", prefix = deathPrefix, frameRate = 24, looped = false, offsets = new[] { 0f, 0f } });
+                animJson.Add(new { name = "deathLoop", prefix = deathPrefix, frameRate = 24, looped = true, offsets = new[] { 0f, 0f } });
+                animJson.Add(new { name = "deathConfirm", prefix = deathPrefix, frameRate = 24, looped = false, offsets = new[] { 0f, 0f } });
+            }
+
+            bool isPixelChar = idleOrigW > 0f && idleOrigW <= 128f && idleOrigH <= 128f && avgScale >= 2.0f;
             WriteJson(zip, $"data/characters/{charId}.json", new
             {
                 version = "1.0.0",
-                name = charId,
-                renderType = "sparrow",
+                name = sprName,
+                renderType = isMultiSparrow ? "multisparrow" : "sparrow",
                 assetPath = $"characters/{charId}",
-                scale = Math.Round(avgScale, 3),
-                isPixel = false,
+                scale = Math.Round(avgScale / Math.Max(0.05f, page0Downscale), 3),
+                isPixel = isPixelChar,
+                singTime = 6.1,
                 // In V-Slice, flipX=true means the character naturally faces LEFT (like BF)
                 flipX = isPlayer ? (scl.X >= 0) : (scl.X < 0),
                 danceEvery = 1,
-                offsets = new[] { globalOffX, globalOffY },
+                offsets = new[] { 0.0, 0.0 },
                 cameraOffsets = new[] { 0, 0 },
-                healthIcon = new { id = charId, scale = 1.0, flipX = false, isPixel = false },
+                healthIcon = new { id = charId, scale = 1.0, flipX = false, isPixel = isPixelChar },
                 animations = animJson
             });
 
@@ -548,7 +820,7 @@ public static class VSliceExporter
         }
     }
 
-    private static void ExportExtraSpriteToStage(
+    private static SwapPropInfo? ExportExtraSpriteToStage(
         ZipArchive zip,
         FnmmLevel level,
         List<Image<Rgba32>?> fmlPages,
@@ -556,31 +828,64 @@ public static class VSliceExporter
         string sprName,
         float bpm)
     {
-        if (!level.Sprites.TryGetValue(sprName, out var pair)) return;
-        var groups = new List<(string Prefix, List<ExtractedFrame> Frames)>();
+        if (!level.Sprites.TryGetValue(sprName, out var pair)) return null;
+        float animScale = pair.Def.Data.Count > 0 && pair.Def.Data[0].Scale > 0 ? pair.Def.Data[0].Scale : 1f;
+        float animOffX = pair.Def.Data.Count > 0 ? pair.Def.Data[0].Offset.X : 0f;
+        float animOffY = pair.Def.Data.Count > 0 ? pair.Def.Data[0].Offset.Y : 0f;
+
+        var groups = new List<(string Prefix, List<ExtractedFrame> Frames, int Fps, bool Loop)>();
         for (int ai = 0; ai < pair.Def.Data.Count; ai++)
         {
+            var ad = pair.Def.Data[ai];
             var frames = ExtractAnimFrames(level, fmlPages, sprName, ai);
-            if (frames.Count > 0)
-                groups.Add((ai == 0 ? "idle" : $"anim_{ai}", frames));
+            if (frames.Count == 0) continue;
+            float adScale = ad.Scale > 0 ? ad.Scale : animScale;
+            float ratio = Math.Clamp(adScale / Math.Max(0.01f, animScale), 0.1f, 10f);
+            if (MathF.Abs(ratio - 1f) > 0.01f) ScaleExtractedFrames(frames, ratio);
+            float fps = ad.SpdFps
+                ? Math.Clamp(ad.Spd, 1f, 60f)
+                : Math.Clamp(frames.Count / (Math.Max(0.05f, ad.Spd) * (60f / Math.Max(1f, bpm))), 4f, 60f);
+            groups.Add((ai == 0 ? "idle" : $"anim_{ai}", frames, (int)Math.Round(fps), ad.Loop));
         }
-        if (groups.Count == 0) return;
+        if (groups.Count == 0) return null;
 
         string safe = ToSlug(sprName);
+        string assetPath = $"stages/{slug}/extra/{safe}";
+        int origW = groups[0].Frames[0].OrigW;
+        int origH = groups[0].Frames[0].OrigH;
         try
         {
-            if (groups.Count == 1 && groups[0].Frames.Count == 1)
+            bool isAnim = groups.Count > 1 || groups[0].Frames.Count > 1;
+            float atlasDownscale = 1f;
+            if (!isAnim)
             {
                 using var pngMs = new MemoryStream();
                 groups[0].Frames[0].Image.SaveAsPng(pngMs);
-                WriteBytes(zip, $"images/stages/{slug}/extra/{safe}.png", pngMs.ToArray());
+                WriteBytes(zip, $"images/{assetPath}.png", pngMs.ToArray());
             }
             else
             {
-                var (pngBytes, xmlText) = PackSparrowAtlas($"{safe}.png", groups);
-                WriteBytes(zip, $"images/stages/{slug}/extra/{safe}.png", pngBytes);
-                WriteText(zip, $"images/stages/{slug}/extra/{safe}.xml", xmlText);
+                var (pngBytes, xmlText, ds) = PackSparrowAtlas($"{safe}.png", groups.Select(g => (g.Prefix, g.Frames)).ToList());
+                atlasDownscale = ds;
+                WriteBytes(zip, $"images/{assetPath}.png", pngBytes);
+                WriteText(zip, $"images/{assetPath}.xml", xmlText);
             }
+
+            return new SwapPropInfo
+            {
+                AssetPath = assetPath,
+                IsAnim = isAnim,
+                OrigW = origW,
+                OrigH = origH,
+                AnimScale = animScale,
+                AnimOffX = animOffX,
+                AnimOffY = animOffY,
+                AtlasDownscale = atlasDownscale,
+                IsPixel = origW > 0 && origW <= 128 && origH <= 128,
+                Anims = isAnim
+                    ? groups.Select(g => (g.Prefix, $"{g.Prefix}_", g.Fps, g.Loop)).ToList()
+                    : new List<(string, string, int, bool)>()
+            };
         }
         finally
         {
@@ -629,9 +934,10 @@ public static class VSliceExporter
         float sc = Math.Min((float)boxW / Math.Max(1, src.Width), (float)boxH / Math.Max(1, src.Height));
         int nw = Math.Max(1, (int)Math.Round(src.Width * sc));
         int nh = Math.Max(1, (int)Math.Round(src.Height * sc));
+        var sampler = (src.Width <= 48 && src.Height <= 48 && sc >= 2f) ? KnownResamplers.NearestNeighbor : KnownResamplers.Bicubic;
         using var resized = src.Clone(ctx =>
         {
-            ctx.Resize(nw, nh);
+            ctx.Resize(nw, nh, sampler);
             if (flipHoriz) ctx.Flip(FlipMode.Horizontal);
         });
         int dx = ox + (boxW - nw) / 2;
@@ -673,8 +979,13 @@ public static class VSliceExporter
         float worldToVSlice,
         HashSet<string> exportedSprites,
         Dictionary<int, (string Kind, string Name, float OrigW, float OrigH, float EffOX, float EffOY, float AnimScale)> objTargets,
-        List<string> hiddenProps,
-        List<string> singingProps)
+        List<InitialTargetState> initialStates,
+        List<string> singingProps,
+        List<HudSpriteSpec> hudSprites,
+        List<ExtraCharSpec> extraChars,
+        HashSet<string> usedCharIds,
+        Dictionary<(int ObjIdx, string SprName), SwapCharInfo> charSwaps,
+        Dictionary<string, SwapCharInfo> sprToCharInfo)
     {
         var props = new List<object>();
         int propIdx = 0;
@@ -683,8 +994,51 @@ public static class VSliceExporter
         {
             var o = level.Scene.Objects[i];
             if (i == playerObjIdx || i == oppObjIdx || i == gfObjIdx || string.IsNullOrWhiteSpace(o.Spr)) continue;
-            // Fixed objects use normalized (0..1) HUD/screen coordinates, not stage world coordinates
-            if (o.Fixed) continue;
+
+            // Secondary singing characters (StrumLine >= 0, non-Fixed, with character animations):
+            // Export as real V-Slice BaseCharacter (CharacterType.OTHER) just like official sserafim.hxc!
+            if (!o.Fixed && (int)o.StrumLine >= 0 && level.Sprites.TryGetValue(o.Spr, out var extraCharSpr) && extraCharSpr.Def.Data.Count >= 4)
+            {
+                string baseId = $"{slug}-{ToSlug(o.Spr)}";
+                string extraCharId = baseId;
+                int n = 2;
+                while (!usedCharIds.Add(extraCharId)) extraCharId = $"{baseId}-{n++}";
+
+                bool isExtraPlayer = (int)o.StrumLine == 0;
+                var ecMetrics = ExportCharacter(zip, level, fmlPages, o.Spr, o.GetScale(), extraCharId, isPlayer: isExtraPlayer, bpm, null, worldToVSlice);
+                if (ecMetrics.OrigW > 0f)
+                {
+                    exportedSprites.Add(o.Spr);
+                    var ecInfo = new SwapCharInfo { CharId = extraCharId, OrigW = ecMetrics.OrigW, OrigH = ecMetrics.OrigH, EffOX = ecMetrics.EffOX, EffOY = ecMetrics.EffOY, AvgScale = ecMetrics.AvgScale };
+                    charSwaps[(i, o.Spr)] = ecInfo;
+                    if (!sprToCharInfo.ContainsKey(o.Spr)) sprToCharInfo[o.Spr] = ecInfo;
+                    var ecPos = o.GetPosition();
+                    var ecSf = o.GetScrollFactor();
+                    float topX = ecPos.X * worldToVSlice - ecMetrics.EffOX * ecMetrics.AvgScale;
+                    float topY = ecPos.Y * worldToVSlice - ecMetrics.EffOY * ecMetrics.AvgScale;
+                    double feetX = Math.Round(topX + (ecMetrics.OrigW * ecMetrics.AvgScale) * 0.5f, 1);
+                    double feetY = Math.Round(topY + (ecMetrics.OrigH * ecMetrics.AvgScale), 1);
+
+                    string ecName = $"extra_{i}_{ToSlug(o.Spr)}";
+                    objTargets[i] = ("extraChar", ecName, ecMetrics.OrigW, ecMetrics.OrigH, ecMetrics.EffOX, ecMetrics.EffOY, 1f);
+                    extraChars.Add(new ExtraCharSpec
+                    {
+                        Name = ecName,
+                        CharId = extraCharId,
+                        FeetX = feetX,
+                        FeetY = feetY,
+                        ZIndex = i * 10,
+                        ScrollX = Math.Round(ecSf.X, 3),
+                        ScrollY = Math.Round(ecSf.Y, 3),
+                        Visible = o.Visible,
+                        Alpha = Math.Round(o.Opacity ?? 1f, 3),
+                        R = Math.Clamp((int)Math.Round(o.Color?.R ?? 255f), 0, 255),
+                        G = Math.Clamp((int)Math.Round(o.Color?.G ?? 255f), 0, 255),
+                        B = Math.Clamp((int)Math.Round(o.Color?.B ?? 255f), 0, 255)
+                    });
+                    continue;
+                }
+            }
 
             float animScale = 1f;
             float animOffX = 0f, animOffY = 0f;
@@ -725,9 +1079,13 @@ public static class VSliceExporter
             if (groups.Count == 0) continue;
             exportedSprites.Add(o.Spr);
 
-            string propName = $"prop_{propIdx++}_{ToSlug(o.Spr)}";
+            string propName = o.Fixed ? $"hud_{propIdx++}_{ToSlug(o.Spr)}" : $"prop_{propIdx++}_{ToSlug(o.Spr)}";
             try
             {
+                var firstFrame = groups[0].Frames[0];
+                int firstOrigW = firstFrame.OrigW;
+                int firstOrigH = firstFrame.OrigH;
+                float atlasDownscale = 1f;
                 bool isAnim = groups.Count > 1 || groups[0].Frames.Count > 1;
                 if (!isAnim)
                 {
@@ -737,7 +1095,8 @@ public static class VSliceExporter
                 }
                 else
                 {
-                    var (pngBytes, xmlText) = PackSparrowAtlas($"{propName}.png", groups.Select(g => (g.Prefix, g.Frames)).ToList());
+                    var (pngBytes, xmlText, ds) = PackSparrowAtlas($"{propName}.png", groups.Select(g => (g.Prefix, g.Frames)).ToList());
+                    atlasDownscale = ds;
                     WriteBytes(zip, $"images/stages/{slug}/{propName}.png", pngBytes);
                     WriteText(zip, $"images/stages/{slug}/{propName}.xml", xmlText);
                 }
@@ -748,27 +1107,84 @@ public static class VSliceExporter
                 var sf = o.GetScrollFactor();
                 float vsScaleX = Math.Abs(scl.X) * animScale * worldToVSlice;
                 float vsScaleY = Math.Abs(scl.Y) * animScale * worldToVSlice;
-                var firstFrame = groups[0].Frames[0];
-                float effOX = scl.X < 0 ? (firstFrame.OrigW - animOffX) : animOffX;
-                float effOY = scl.Y < 0 ? (firstFrame.OrigH - animOffY) : animOffY;
-                float vsX = pos.X * worldToVSlice - effOX * vsScaleX;
-                float vsY = pos.Y * worldToVSlice - effOY * vsScaleY;
-                objTargets[i] = ("prop", propName, firstFrame.OrigW, firstFrame.OrigH, effOX, effOY, animScale);
+                float effOX = scl.X < 0 ? (firstOrigW - animOffX) : animOffX;
+                float effOY = scl.Y < 0 ? (firstOrigH - animOffY) : animOffY;
 
-                if (!o.Visible) hiddenProps.Add(propName);
-                if ((int)o.StrumLine >= 0 && isAnim) singingProps.Add(propName);
+                float baseX = o.Fixed && o.X >= 0f && o.X <= 1f && o.Y >= 0f && o.Y <= 1f
+                    ? pos.X * 1280f
+                    : pos.X * worldToVSlice;
+                float baseY = o.Fixed && o.X >= 0f && o.X <= 1f && o.Y >= 0f && o.Y <= 1f
+                    ? pos.Y * 720f
+                    : pos.Y * worldToVSlice;
+                float vsX = baseX - effOX * vsScaleX;
+                float vsY = baseY - effOY * vsScaleY;
+
+                int initR = Math.Clamp((int)Math.Round(o.Color?.R ?? 255f), 0, 255);
+                int initG = Math.Clamp((int)Math.Round(o.Color?.G ?? 255f), 0, 255);
+                int initB = Math.Clamp((int)Math.Round(o.Color?.B ?? 255f), 0, 255);
                 double alphaVal = Math.Round(o.Opacity ?? 1f, 3);
+                float outScaleX = vsScaleX / Math.Max(0.05f, atlasDownscale);
+                float outScaleY = vsScaleY / Math.Max(0.05f, atlasDownscale);
+                bool isPixelProp = firstOrigW > 0 && firstOrigW <= 128 && firstOrigH <= 128 && Math.Max(vsScaleX, vsScaleY) >= 2.0f;
+
+                if (o.Fixed)
+                {
+                    objTargets[i] = ("hud", propName, firstOrigW, firstOrigH, effOX, effOY, animScale / Math.Max(0.05f, atlasDownscale));
+                    int startAnimIdx = Math.Clamp((int)(o.Anim ?? 0), 0, groups.Count - 1);
+                    hudSprites.Add(new HudSpriteSpec
+                    {
+                        Name = propName,
+                        AssetPath = $"stages/{slug}/{propName}",
+                        IsAnim = isAnim,
+                        StartAnim = groups[startAnimIdx].Prefix,
+                        Anims = isAnim
+                            ? groups.Select(g => (g.Prefix, $"{g.Prefix}_", g.Fps, g.Loop)).ToList()
+                            : new List<(string, string, int, bool)>(),
+                        X = Math.Round(vsX, 1),
+                        Y = Math.Round(vsY, 1),
+                        ScaleX = Math.Round(outScaleX, 3),
+                        ScaleY = Math.Round(outScaleY, 3),
+                        FlipX = scl.X < 0,
+                        IsPixel = isPixelProp,
+                        Alpha = alphaVal,
+                        Visible = o.Visible,
+                        R = initR,
+                        G = initG,
+                        B = initB
+                    });
+                    continue;
+                }
+
+                objTargets[i] = ("prop", propName, firstOrigW, firstOrigH, effOX, effOY, animScale / Math.Max(0.05f, atlasDownscale));
+
+                if (!o.Visible || initR < 255 || initG < 255 || initB < 255)
+                {
+                    initialStates.Add(new InitialTargetState
+                    {
+                        Kind = "prop",
+                        Name = propName,
+                        Visible = o.Visible,
+                        Alpha = alphaVal,
+                        R = initR,
+                        G = initG,
+                        B = initB
+                    });
+                }
+                if ((int)o.StrumLine >= 0 && isAnim) singingProps.Add(propName);
+
                 var propDict = new Dictionary<string, object>
                 {
                     ["name"] = propName,
                     ["assetPath"] = $"stages/{slug}/{propName}",
                     ["position"] = new[] { Math.Round(vsX, 1), Math.Round(vsY, 1) },
-                    ["scale"] = new[] { Math.Round(vsScaleX, 3), Math.Round(vsScaleY, 3) },
+                    ["scale"] = new[] { Math.Round(outScaleX, 3), Math.Round(outScaleY, 3) },
                     ["scroll"] = new[] { Math.Round(sf.X, 3), Math.Round(sf.Y, 3) },
                     ["zIndex"] = i * 10,
                     ["alpha"] = alphaVal,
+                    ["color"] = $"#{initR:X2}{initG:X2}{initB:X2}",
                     ["flipX"] = scl.X < 0,
-                    ["isPixel"] = false,
+                    ["flipY"] = scl.Y < 0,
+                    ["isPixel"] = isPixelProp,
                     ["danceEvery"] = 0,
                     ["animType"] = "sparrow"
                 };
@@ -817,8 +1233,9 @@ public static class VSliceExporter
             }
         }
 
-        double baseZoom = level.Scene.Cameras.Count > 0 && level.Scene.Cameras[0].Scale > 0
-            ? Math.Round(Math.Clamp(1.0 / level.Scene.Cameras[0].Scale, 0.4, 2.5), 3)
+        int initCamIdx = level.Scene.Cameras.Count >= 2 ? 1 : 0;
+        double baseZoom = level.Scene.Cameras.Count > 0 && level.Scene.Cameras[initCamIdx].Scale > 0
+            ? Math.Round(Math.Clamp(1.0 / level.Scene.Cameras[initCamIdx].Scale, 0.4, 2.5), 3)
             : 1.0;
 
         // Exact conversion: topLeft = pos * K - effOffset * avgScale; feet = (topLeftX + W/2, topLeftY + H)
@@ -841,6 +1258,10 @@ public static class VSliceExporter
         var dadFeet = ToVSliceFeet(oppObj, dadMetrics, 500, 950, worldToVSlice);
         var gfFeet = ToVSliceFeet(gfObj, gfMetrics, 1080, 850, worldToVSlice);
 
+        var bfSf = playerObj?.GetScrollFactor() ?? new Vec2 { X = 1f, Y = 1f };
+        var dadSf = oppObj?.GetScrollFactor() ?? new Vec2 { X = 1f, Y = 1f };
+        var gfSf = gfObj?.GetScrollFactor() ?? new Vec2 { X = 1f, Y = 1f };
+
         WriteJson(zip, $"data/stages/{slug}.json", new
         {
             version = "1.0.0",
@@ -850,9 +1271,9 @@ public static class VSliceExporter
             props,
             characters = new
             {
-                dad = new { zIndex = oppObjIdx >= 0 ? oppObjIdx * 10 : 200, position = dadFeet, cameraOffsets = new[] { 0, 0 } },
-                bf = new { zIndex = playerObjIdx >= 0 ? playerObjIdx * 10 : 300, position = bfFeet, cameraOffsets = new[] { 0, 0 } },
-                gf = new { zIndex = gfObjIdx >= 0 ? gfObjIdx * 10 : 100, position = gfFeet, cameraOffsets = new[] { 0, 0 } }
+                dad = new { zIndex = oppObjIdx >= 0 ? oppObjIdx * 10 : 200, position = dadFeet, scroll = new[] { Math.Round(dadSf.X, 3), Math.Round(dadSf.Y, 3) }, cameraOffsets = new[] { 0, 0 } },
+                bf = new { zIndex = playerObjIdx >= 0 ? playerObjIdx * 10 : 300, position = bfFeet, scroll = new[] { Math.Round(bfSf.X, 3), Math.Round(bfSf.Y, 3) }, cameraOffsets = new[] { 0, 0 } },
+                gf = new { zIndex = gfObjIdx >= 0 ? gfObjIdx * 10 : 100, position = gfFeet, scroll = new[] { Math.Round(gfSf.X, 3), Math.Round(gfSf.Y, 3) }, cameraOffsets = new[] { 0, 0 } }
             }
         });
     }
@@ -925,14 +1346,7 @@ public static class VSliceExporter
                 int sx = Math.Min(strip.Width - 1, fi * fw);
                 int cw = Math.Clamp(fw, 1, strip.Width - sx);
                 var frameImg = strip.Clone(ctx => ctx.Crop(new Rectangle(sx, 0, cw, fh)));
-                result.Add(new ExtractedFrame
-                {
-                    Image = frameImg,
-                    TrimX = 0,
-                    TrimY = 0,
-                    OrigW = cw,
-                    OrigH = fh
-                });
+                result.Add(TrimExtractedFrame(frameImg, cw, fh));
             }
         }
         catch { }
@@ -940,44 +1354,158 @@ public static class VSliceExporter
         return result;
     }
 
-    private static (byte[] PngBytes, string XmlText) PackSparrowAtlas(
-        string imagePath,
-        List<(string Prefix, List<ExtractedFrame> Frames)> groups)
+    /// <summary>
+    /// Losslessly crops empty transparent borders from a frame while preserving OrigW/OrigH/TrimX/TrimY
+    /// for Sparrow XML (frameX/frameY/frameWidth/frameHeight), cutting atlas area 50-75% with zero quality loss.
+    /// </summary>
+    private static ExtractedFrame TrimExtractedFrame(Image<Rgba32> img, int origW, int origH)
     {
-        const int maxW = 4096;
-        const int pad = 2;
-
-        int curX = 0, curY = 0, shelfH = 0, atlasW = 1, atlasH = 1;
-        var placements = new List<(string SubName, ExtractedFrame Frame, int X, int Y)>();
-
-        foreach (var (prefix, frames) in groups)
+        int w = img.Width, h = img.Height;
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        img.ProcessPixelRows(accessor =>
         {
-            for (int i = 0; i < frames.Count; i++)
+            for (int y = 0; y < h; y++)
             {
-                var f = frames[i];
+                var row = accessor.GetRowSpan(y);
+                for (int x = 0; x < w; x++)
+                {
+                    if (row[x].A > 0)
+                    {
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (y < minY) minY = y;
+                        if (y > maxY) maxY = y;
+                    }
+                }
+            }
+        });
+
+        if (maxX < minX || maxY < minY)
+        {
+            img.Dispose();
+            return new ExtractedFrame { Image = new Image<Rgba32>(1, 1), TrimX = 0, TrimY = 0, OrigW = origW, OrigH = origH };
+        }
+
+        int tw = maxX - minX + 1;
+        int th = maxY - minY + 1;
+        if (minX == 0 && minY == 0 && tw == w && th == h)
+            return new ExtractedFrame { Image = img, TrimX = 0, TrimY = 0, OrigW = origW, OrigH = origH };
+
+        var cropped = img.Clone(ctx => ctx.Crop(new Rectangle(minX, minY, tw, th)));
+        img.Dispose();
+        return new ExtractedFrame { Image = cropped, TrimX = minX, TrimY = minY, OrigW = origW, OrigH = origH };
+    }
+
+    private static bool FitsInAtlas(List<(string Prefix, List<ExtractedFrame> Frames)> groups, int maxDim)
+    {
+        const int pad = 2;
+        int curX = 0, curY = 0, shelfH = 0, atlasW = 1, atlasH = 1;
+        foreach (var (_, frames) in groups)
+        {
+            foreach (var f in frames)
+            {
                 int w = Math.Max(1, f.Image.Width);
                 int h = Math.Max(1, f.Image.Height);
-                if (curX > 0 && curX + w > maxW)
+                if (w > maxDim || h > maxDim) return false;
+                if (curX > 0 && curX + w > maxDim)
                 {
                     curX = 0;
                     curY += shelfH + pad;
                     shelfH = 0;
                 }
-                placements.Add(($"{prefix}_{i:D4}", f, curX, curY));
                 atlasW = Math.Max(atlasW, curX + w);
                 atlasH = Math.Max(atlasH, curY + h);
+                if (atlasW > maxDim || atlasH > maxDim) return false;
                 curX += w + pad;
                 if (h > shelfH) shelfH = h;
             }
         }
+        return true;
+    }
 
-        using var atlas = new Image<Rgba32>(atlasW, atlasH);
+    private static List<List<(string Prefix, List<ExtractedFrame> Frames)>> PartitionAnimGroupsForAtlas(
+        List<(string Prefix, List<ExtractedFrame> Frames)> groups,
+        int maxDim)
+    {
+        var pages = new List<List<(string Prefix, List<ExtractedFrame> Frames)>>();
+        var current = new List<(string Prefix, List<ExtractedFrame> Frames)>();
+        foreach (var g in groups)
+        {
+            if (current.Count == 0)
+            {
+                current.Add(g);
+                continue;
+            }
+            current.Add(g);
+            if (!FitsInAtlas(current, maxDim))
+            {
+                current.RemoveAt(current.Count - 1);
+                pages.Add(current);
+                current = new List<(string Prefix, List<ExtractedFrame> Frames)> { g };
+            }
+        }
+        if (current.Count > 0) pages.Add(current);
+        return pages;
+    }
+
+    private static (byte[] PngBytes, string XmlText, float AtlasDownscale) PackSparrowAtlas(
+        string imagePath,
+        List<(string Prefix, List<ExtractedFrame> Frames)> groups)
+    {
+        const int maxDim = 4096;
+        const int pad = 2;
+
+        float totalDownscale = 1f;
+        int atlasW = 1, atlasH = 1;
+        var placements = new List<(string SubName, ExtractedFrame Frame, int X, int Y)>();
+
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            placements.Clear();
+            int curX = 0, curY = 0, shelfH = 0;
+            atlasW = 1;
+            atlasH = 1;
+
+            foreach (var (prefix, frames) in groups)
+            {
+                for (int i = 0; i < frames.Count; i++)
+                {
+                    var f = frames[i];
+                    int w = Math.Max(1, f.Image.Width);
+                    int h = Math.Max(1, f.Image.Height);
+                    if (curX > 0 && curX + w > maxDim)
+                    {
+                        curX = 0;
+                        curY += shelfH + pad;
+                        shelfH = 0;
+                    }
+                    placements.Add(($"{prefix}_{i:D4}", f, curX, curY));
+                    atlasW = Math.Max(atlasW, curX + w);
+                    atlasH = Math.Max(atlasH, curY + h);
+                    curX += w + pad;
+                    if (h > shelfH) shelfH = h;
+                }
+            }
+
+            if (atlasW <= maxDim && atlasH <= maxDim) break;
+
+            // Uniformly downscale frames so the packed atlas fits within GPU maxDim x maxDim (4096x4096)
+            float areaRatio = MathF.Sqrt(((float)maxDim * maxDim) / Math.Max(1f, (float)atlasW * atlasH));
+            float dimRatio = (float)maxDim / Math.Max(atlasW, atlasH);
+            float stepScale = Math.Clamp(Math.Min(areaRatio, dimRatio) * 0.92f, 0.25f, 0.85f);
+            foreach (var (_, frames) in groups)
+                ScaleExtractedFrames(frames, stepScale);
+            totalDownscale *= stepScale;
+        }
+
+        using var atlas = new Image<Rgba32>(Math.Min(atlasW, maxDim), Math.Min(atlasH, maxDim));
         var xml = new StringBuilder();
         xml.AppendLine("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
         xml.AppendLine($"<TextureAtlas imagePath=\"{EscapeXml(imagePath)}\">");
 
         foreach (var (subName, f, x, y) in placements)
         {
+            if (x >= atlas.Width || y >= atlas.Height) continue;
             atlas.Mutate(ctx => ctx.DrawImage(f.Image, new Point(x, y), 1f));
             xml.Append("  <SubTexture name=\"").Append(EscapeXml(subName))
                .Append("\" x=\"").Append(x)
@@ -995,7 +1523,7 @@ public static class VSliceExporter
 
         using var pngMs = new MemoryStream();
         atlas.SaveAsPng(pngMs);
-        return (pngMs.ToArray(), xml.ToString());
+        return (pngMs.ToArray(), xml.ToString(), totalDownscale);
     }
 
     private static int GuessCameraCharacter(FnmmLevel level, int camIdx, SceneObject? playerObj, SceneObject? oppObj)
@@ -1015,9 +1543,13 @@ public static class VSliceExporter
 
     private static void EmitVSliceAction(
         FnmmLevel level,
+        string slug,
         List<object> chartEvents,
         Dictionary<int, (string Kind, string Name, float OrigW, float OrigH, float EffOX, float EffOY, float AnimScale)> objTargets,
-        Dictionary<string, string> sprToCharId,
+        Dictionary<(int ObjIdx, string SprName), SwapCharInfo> charSwaps,
+        Dictionary<string, SwapCharInfo> sprToCharInfo,
+        Dictionary<string, SwapPropInfo> swapPropAssets,
+        Dictionary<int, (Vec2 Pos, Vec2 Scale)> curObjTransform,
         SceneObject? playerObj,
         SceneObject? oppObj,
         float bpm,
@@ -1039,17 +1571,25 @@ public static class VSliceExporter
                 var packActs = level.Events.ActionPacks[packIdx].Actions;
                 bool packHasZoom = skipCameraSetZoom || packActs.Any(a => a.Type == "CameraZoom");
                 foreach (var sub in packActs)
-                    EmitVSliceAction(level, chartEvents, objTargets, sprToCharId, playerObj, oppObj, bpm, worldToVSlice, tMs, sub, depth + 1, ref lastCamScale, packHasZoom);
+                    EmitVSliceAction(level, slug, chartEvents, objTargets, charSwaps, sprToCharInfo, swapPropAssets, curObjTransform, playerObj, oppObj, bpm, worldToVSlice, tMs, sub, depth + 1, ref lastCamScale, packHasZoom);
             }
             return;
         }
 
         if (act.Type == "CameraSet")
         {
+            if (string.Equals(p.Mode, "auto", StringComparison.OrdinalIgnoreCase))
+                return;
+
             int camIdx = Math.Clamp((int)Math.Round(p.Target ?? 0f), 0, Math.Max(0, level.Scene.Cameras.Count - 1));
             float durSec = ResolveActionDuration(p, bpm, 0.5f);
-            int steps = Math.Clamp((int)Math.Round(durSec / (15f / bpm)), 1, 32);
-            string ease = string.IsNullOrEmpty(p.EasingType) || p.EasingType == "default" ? "CLASSIC" : MapVSliceEase(p.EasingType);
+            bool isInstant = durSec <= 0.01f;
+            int steps = Math.Clamp((int)Math.Round(durSec / (15f / bpm)), 1, 64);
+            var (camEase, camEaseDir) = isInstant
+                ? ("INSTANT", (string?)null)
+                : (string.IsNullOrEmpty(p.EasingType) || p.EasingType == "default"
+                    ? ("CLASSIC", (string?)null)
+                    : SplitVSliceEase(p.EasingType));
 
             if (camIdx >= 0 && camIdx < level.Scene.Cameras.Count)
             {
@@ -1063,8 +1603,9 @@ public static class VSliceExporter
                         @char = -1,
                         x = Math.Round(cam.X * worldToVSlice, 1),
                         y = Math.Round(cam.Y * worldToVSlice, 1),
-                        duration = ease == "CLASSIC" ? 4 : steps,
-                        ease
+                        duration = camEase == "CLASSIC" ? 4 : steps,
+                        ease = camEase,
+                        easeDir = camEaseDir
                     }
                 });
                 // Only emit ZoomCamera from CameraSet if the camera preset's Scale actually changed,
@@ -1072,6 +1613,7 @@ public static class VSliceExporter
                 if (!skipCameraSetZoom && cam.Scale > 0f && MathF.Abs(cam.Scale - lastCamScale) > 0.01f)
                 {
                     lastCamScale = cam.Scale;
+                    var (zEase, zEaseDir) = isInstant ? ("INSTANT", (string?)null) : SplitVSliceEase(p.EasingType);
                     chartEvents.Add(new
                     {
                         t = tMs,
@@ -1081,7 +1623,8 @@ public static class VSliceExporter
                             zoom = Math.Round(Math.Clamp(1.0 / cam.Scale, 0.4, 2.5), 3),
                             duration = steps,
                             mode = "direct",
-                            ease = MapVSliceEase(p.EasingType)
+                            ease = zEase,
+                            easeDir = zEaseDir
                         }
                     });
                 }
@@ -1089,22 +1632,25 @@ public static class VSliceExporter
             else
             {
                 int targetChar = GuessCameraCharacter(level, camIdx, playerObj, oppObj);
-                chartEvents.Add(new { t = tMs, e = "FocusCamera", v = new { @char = targetChar, duration = ease == "CLASSIC" ? 4 : steps, ease } });
+                chartEvents.Add(new { t = tMs, e = "FocusCamera", v = new { @char = targetChar, duration = camEase == "CLASSIC" ? 4 : steps, ease = camEase, easeDir = camEaseDir } });
             }
             return;
         }
 
         if (act.Type == "CameraZoom")
         {
-            float zv = Math.Max(0.25f, p.ValueFloat ?? 1f);
-            double vsliceZoom = Math.Round(Math.Clamp(1.0 / zv, 0.4, 2.5), 3);
+            float zv = Math.Max(0.1f, p.ValueFloat ?? 1f);
+            float effectiveScale = Math.Max(0.1f, lastCamScale * zv);
+            double vsliceZoom = Math.Round(Math.Clamp(1.0 / effectiveScale, 0.4, 2.5), 3);
             float durSec = ResolveActionDuration(p, bpm, 0f);
-            int steps = Math.Clamp((int)Math.Round(durSec / (15f / bpm)), 1, 32);
+            bool isInstant = durSec <= 0.01f;
+            int steps = Math.Clamp((int)Math.Round(durSec / (15f / bpm)), 1, 64);
+            var (zEase, zEaseDir) = isInstant ? ("INSTANT", (string?)null) : SplitVSliceEase(p.EasingType);
             chartEvents.Add(new
             {
                 t = tMs,
                 e = "ZoomCamera",
-                v = new { zoom = vsliceZoom, duration = steps, mode = "direct", ease = MapVSliceEase(p.EasingType) }
+                v = new { zoom = vsliceZoom, duration = steps, mode = "direct", ease = zEase, easeDir = zEaseDir }
             });
             return;
         }
@@ -1134,7 +1680,7 @@ public static class VSliceExporter
                 if (!string.IsNullOrEmpty(tKind))
                 {
                     int ai = Math.Max(0, (int)(p.Anim ?? 0f));
-                    string animName = tKind == "prop"
+                    string animName = (tKind == "prop" || tKind == "hud")
                         ? (ai == 0 ? "idle" : $"anim_{ai}")
                         : (ai < CharAnimNames.Length ? CharAnimNames[ai] : $"extra_{ai}");
                     chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "anim", tKind, tName, anim = animName } });
@@ -1160,10 +1706,14 @@ public static class VSliceExporter
                     {
                         int ti = Math.Clamp((int)(p.Transform ?? p.Position ?? 0f), 0, scObj.Transform.Count - 1);
                         var tr = scObj.Transform[ti];
+                        curObjTransform[objIdx] = (tr.Position, tr.Scale);
                         float sx = Math.Abs(tr.Scale.X) * target.AnimScale * worldToVSlice;
                         float sy = Math.Abs(tr.Scale.Y) * target.AnimScale * worldToVSlice;
-                        float vsX = tr.Position.X * worldToVSlice - target.EffOX * sx;
-                        float vsY = tr.Position.Y * worldToVSlice - target.EffOY * sy;
+                        bool isNormFixed = scObj.Fixed && scObj.X >= 0f && scObj.X <= 1f && scObj.Y >= 0f && scObj.Y <= 1f;
+                        float baseX = isNormFixed ? tr.Position.X * 1280f : tr.Position.X * worldToVSlice;
+                        float baseY = isNormFixed ? tr.Position.Y * 720f : tr.Position.Y * worldToVSlice;
+                        float vsX = baseX - target.EffOX * sx;
+                        float vsY = baseY - target.EffOY * sy;
                         float dur = ResolveActionDuration(p, bpm, 0f);
                         chartEvents.Add(new
                         {
@@ -1191,15 +1741,26 @@ public static class VSliceExporter
                 int r = Math.Clamp((int)Math.Round(p.ColorR ?? 255f), 0, 255);
                 int g = Math.Clamp((int)Math.Round(p.ColorG ?? 255f), 0, 255);
                 int b = Math.Clamp((int)Math.Round(p.ColorB ?? 255f), 0, 255);
-                float dur = Math.Clamp(p.Duration ?? 0.4f, 0.05f, 3f);
-                chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "flash", r, g, b, dur = Math.Round(dur, 3) } });
+                int a = Math.Clamp((int)Math.Round((p.Alpha ?? 0.5f) * 255f), 1, 255);
+                float dur = Math.Clamp(ResolveActionDuration(p, bpm, 0.25f), 0.05f, 4f);
+                chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "flash", r, g, b, a, dur = Math.Round(dur, 3) } });
                 break;
             }
 
             case "CameraShake":
             {
                 float strength = Math.Clamp((p.Strength ?? 10f) / 1000f, 0.002f, 0.06f);
-                float dur = Math.Clamp(p.Duration ?? 0.25f, 0.05f, 3f);
+                float dur;
+                if (p.Delay.HasValue || p.Shakes.HasValue)
+                {
+                    float delay = p.Delay ?? 0.05f;
+                    if ((p.TimeUnit ?? "seconds") == "beats") delay *= 60f / Math.Max(1f, bpm);
+                    dur = Math.Clamp(delay * Math.Max(1f, p.Shakes ?? 3f), 0.05f, 4f);
+                }
+                else
+                {
+                    dur = Math.Clamp(ResolveActionDuration(p, bpm, 0.25f), 0.05f, 4f);
+                }
                 chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "shake", intensity = Math.Round(strength, 4), dur = Math.Round(dur, 3) } });
                 break;
             }
@@ -1207,8 +1768,9 @@ public static class VSliceExporter
             case "PlayerHealth":
             {
                 float delta = (p.ValueFloat ?? 0f) / 15f; // FMM 0..30 -> FNF 0..2
+                float minH = p.MinHealth.HasValue ? Math.Clamp(p.MinHealth.Value / 15f, 0f, 2f) : 0f;
                 string op = p.Operation ?? "remove";
-                chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "health", op, val = Math.Round(delta, 3) } });
+                chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "health", op, val = Math.Round(delta, 3), minH = Math.Round(minH, 3) } });
                 break;
             }
 
@@ -1220,16 +1782,96 @@ public static class VSliceExporter
                 if (!string.IsNullOrWhiteSpace(p.Sprite))
                 {
                     int slot = (int)Math.Round(p.Target ?? 0f);
-                    string icId = $"{ToSlug(level.LevelName)}-{ToSlug(p.Sprite)}";
+                    string icId = $"{slug}-{ToSlug(p.Sprite)}";
                     chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "icon", slot, id = icId } });
                 }
                 break;
 
-            case "ObjectSpriteSet":
-                if ((tKind == "bf" || tKind == "dad" || tKind == "gf") && !string.IsNullOrWhiteSpace(p.Sprite) &&
-                    sprToCharId.TryGetValue(p.Sprite, out var newCharId))
+            case "ObjectChartChange":
+                if (tKind == "bf" || tKind == "dad" || tKind == "gf" || tKind == "extraChar")
                 {
-                    chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "swapChar", tKind, charId = newCharId } });
+                    int newSl = (int)Math.Round(p.StrumLine ?? -1f);
+                    chartEvents.Add(new { t = tMs, e = "FmmEvent", v = new { kind = "chartChange", tKind, tName, sl = newSl } });
+                }
+                break;
+
+            case "ObjectSpriteSet":
+                if (!string.IsNullOrWhiteSpace(p.Sprite) && objIdx >= 0 && objIdx < level.Scene.Objects.Count)
+                {
+                    var scObj = level.Scene.Objects[objIdx];
+                    var (curPos, curScl) = curObjTransform.TryGetValue(objIdx, out var ct)
+                        ? ct
+                        : (scObj.GetPosition(), scObj.GetScale());
+
+                    if (tKind == "bf" || tKind == "dad" || tKind == "gf" || tKind == "extraChar")
+                    {
+                        SwapCharInfo? swapInfo = null;
+                        foreach (var kv in charSwaps)
+                        {
+                            if (kv.Key.ObjIdx == objIdx && string.Equals(kv.Key.SprName, p.Sprite, StringComparison.OrdinalIgnoreCase))
+                            {
+                                swapInfo = kv.Value;
+                                break;
+                            }
+                        }
+                        if (swapInfo == null)
+                            sprToCharInfo.TryGetValue(p.Sprite, out swapInfo);
+
+                        if (swapInfo != null)
+                        {
+                            // Exact FMM SpriteAnimator anchor -> V-Slice feet conversion so swapped sprite
+                            // lands on the EXACT same FMM anchor position as the main sprite!
+                            float baseX = scObj.Fixed ? curPos.X * 1280f : curPos.X * worldToVSlice;
+                            float baseY = scObj.Fixed ? curPos.Y * 720f : curPos.Y * worldToVSlice;
+                            float topX = baseX - swapInfo.EffOX * swapInfo.AvgScale;
+                            float topY = baseY - swapInfo.EffOY * swapInfo.AvgScale;
+                            double fx = Math.Round(topX + (swapInfo.OrigW * swapInfo.AvgScale) * 0.5f, 1);
+                            double fy = Math.Round(topY + (swapInfo.OrigH * swapInfo.AvgScale), 1);
+
+                            chartEvents.Add(new
+                            {
+                                t = tMs,
+                                e = "FmmEvent",
+                                v = new { kind = "swapChar", tKind, tName, charId = swapInfo.CharId, fx, fy }
+                            });
+                        }
+                    }
+                    else if ((tKind == "prop" || tKind == "hud") &&
+                        swapPropAssets.TryGetValue(p.Sprite, out var propInfo))
+                    {
+                        float vsScaleX = Math.Abs(curScl.X) * propInfo.AnimScale * worldToVSlice;
+                        float vsScaleY = Math.Abs(curScl.Y) * propInfo.AnimScale * worldToVSlice;
+                        float effOX = curScl.X < 0 ? (propInfo.OrigW - propInfo.AnimOffX) : propInfo.AnimOffX;
+                        float effOY = curScl.Y < 0 ? (propInfo.OrigH - propInfo.AnimOffY) : propInfo.AnimOffY;
+                        bool isNormFixed = scObj.Fixed && scObj.X >= 0f && scObj.X <= 1f && scObj.Y >= 0f && scObj.Y <= 1f;
+                        float baseX = isNormFixed ? curPos.X * 1280f : curPos.X * worldToVSlice;
+                        float baseY = isNormFixed ? curPos.Y * 720f : curPos.Y * worldToVSlice;
+                        float vsX = baseX - effOX * vsScaleX;
+                        float vsY = baseY - effOY * vsScaleY;
+                        float outScaleX = vsScaleX / Math.Max(0.05f, propInfo.AtlasDownscale);
+                        float outScaleY = vsScaleY / Math.Max(0.05f, propInfo.AtlasDownscale);
+                        bool isPix = propInfo.IsPixel && Math.Max(vsScaleX, vsScaleY) >= 2.0f;
+
+                        chartEvents.Add(new
+                        {
+                            t = tMs,
+                            e = "FmmEvent",
+                            v = new
+                            {
+                                kind = "swapProp",
+                                tKind,
+                                tName,
+                                asset = propInfo.AssetPath,
+                                isAnim = propInfo.IsAnim,
+                                x = Math.Round(vsX, 1),
+                                y = Math.Round(vsY, 1),
+                                sx = Math.Round(outScaleX, 3),
+                                sy = Math.Round(outScaleY, 3),
+                                isPixel = isPix,
+                                anims = propInfo.Anims.Select(a => new { name = a.Name, prefix = a.Prefix, fps = a.Fps, looped = a.Looped }).ToList()
+                            }
+                        });
+                    }
                 }
                 break;
         }
@@ -1270,56 +1912,183 @@ public static class VSliceExporter
         return sb.Length > 0 ? sb.ToString() : "FmmSong";
     }
 
-    private static string BuildFmmStageScript(string slug, List<string> hiddenProps, List<string> singingProps, bool hideBf, bool hideDad, bool hideGf)
+    private static string BuildFmmStageScript(
+        string slug,
+        List<InitialTargetState> initialStates,
+        List<string> singingProps,
+        List<HudSpriteSpec> hudSprites,
+        List<ExtraCharSpec> extraChars,
+        Dictionary<int, List<object>> notePackActions)
     {
         string clsName = ToPascalId(slug) + "Stage";
-        string hiddenArr = hiddenProps.Count == 0
-            ? "[]"
-            : "[" + string.Join(", ", hiddenProps.Select(n => $"'{n}'")) + "]";
         string singingArr = singingProps.Count == 0
             ? "[]"
             : "[" + string.Join(", ", singingProps.Select(n => $"'{n}'")) + "]";
 
+        var initSb = new StringBuilder();
+        foreach (var st in initialStates)
+        {
+            initSb.AppendLine($"    applyInit('{st.Kind}', '{st.Name}', {(st.Visible ? "true" : "false")}, {st.Alpha.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {st.R}, {st.G}, {st.B});");
+        }
+
+        var extraBuildSb = new StringBuilder();
+        var extraResetSb = new StringBuilder();
+        foreach (var ec in extraChars)
+        {
+            string varName = "ec_" + ToPascalId(ec.Name);
+            extraBuildSb.AppendLine($"    var {varName} = CharacterDataParser.fetchCharacter('{ec.CharId}');");
+            extraBuildSb.AppendLine($"    if ({varName} != null) {{");
+            extraBuildSb.AppendLine($"      addCharacter({varName}, CharacterType.OTHER);");
+            extraBuildSb.AppendLine($"      {varName}.zIndex = {ec.ZIndex};");
+            extraBuildSb.AppendLine($"      {varName}.scrollFactor.set({ec.ScrollX.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {ec.ScrollY.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
+            extraBuildSb.AppendLine($"      {varName}.setPosition({ec.FeetX.ToString(System.Globalization.CultureInfo.InvariantCulture)} - {varName}.characterOrigin.x, {ec.FeetY.ToString(System.Globalization.CultureInfo.InvariantCulture)} - {varName}.characterOrigin.y);");
+            extraBuildSb.AppendLine($"      {varName}.visible = {(ec.Visible ? "true" : "false")};");
+            extraBuildSb.AppendLine($"      {varName}.alpha = {ec.Alpha.ToString(System.Globalization.CultureInfo.InvariantCulture)};");
+            extraBuildSb.AppendLine($"      {varName}.color = FlxColor.fromRGB({ec.R}, {ec.G}, {ec.B}, 255);");
+            extraBuildSb.AppendLine($"      extraCharNames.push('{ec.Name}');");
+            extraBuildSb.AppendLine($"      extraChars.push({varName});");
+            extraBuildSb.AppendLine($"    }}");
+
+            extraResetSb.AppendLine($"    var r_{varName} = getExtraChar('{ec.Name}'); if (r_{varName} != null) {{ FlxTween.cancelTweensOf(r_{varName}); r_{varName}.setPosition({ec.FeetX.ToString(System.Globalization.CultureInfo.InvariantCulture)} - r_{varName}.characterOrigin.x, {ec.FeetY.ToString(System.Globalization.CultureInfo.InvariantCulture)} - r_{varName}.characterOrigin.y); r_{varName}.visible = {(ec.Visible ? "true" : "false")}; r_{varName}.alpha = {ec.Alpha.ToString(System.Globalization.CultureInfo.InvariantCulture)}; r_{varName}.color = FlxColor.fromRGB({ec.R}, {ec.G}, {ec.B}, 255); }}");
+        }
+        if (extraChars.Count > 0)
+            extraBuildSb.AppendLine("    refresh();");
+
+        var hudBuildSb = new StringBuilder();
+        var hudResetSb = new StringBuilder();
+        foreach (var hs in hudSprites)
+        {
+            string varName = "hud_" + ToPascalId(hs.Name);
+            hudBuildSb.AppendLine($"    var {varName} = new FlxSprite({hs.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {hs.Y.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
+            if (!hs.IsAnim)
+            {
+                hudBuildSb.AppendLine($"    {varName}.loadGraphic(Paths.image('{hs.AssetPath}'));");
+            }
+            else
+            {
+                hudBuildSb.AppendLine($"    {varName}.frames = Paths.getSparrowAtlas('{hs.AssetPath}');");
+                foreach (var an in hs.Anims)
+                    hudBuildSb.AppendLine($"    {varName}.animation.addByPrefix('{an.Name}', '{an.Prefix}', {an.Fps}, {(an.Looped ? "true" : "false")});");
+                hudBuildSb.AppendLine($"    {varName}.animation.play('{hs.StartAnim}');");
+            }
+            hudBuildSb.AppendLine($"    {varName}.scale.set({hs.ScaleX.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {hs.ScaleY.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
+            hudBuildSb.AppendLine($"    {varName}.updateHitbox();");
+            hudBuildSb.AppendLine($"    {varName}.setPosition({hs.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {hs.Y.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
+            hudBuildSb.AppendLine($"    {varName}.scrollFactor.set(0, 0);");
+            hudBuildSb.AppendLine($"    {varName}.flipX = {(hs.FlipX ? "true" : "false")};");
+            hudBuildSb.AppendLine($"    {varName}.antialiasing = {(hs.IsPixel ? "false" : "true")};");
+            hudBuildSb.AppendLine($"    {varName}.alpha = {hs.Alpha.ToString(System.Globalization.CultureInfo.InvariantCulture)};");
+            hudBuildSb.AppendLine($"    {varName}.visible = {(hs.Visible ? "true" : "false")};");
+            hudBuildSb.AppendLine($"    {varName}.color = FlxColor.fromRGB({hs.R}, {hs.G}, {hs.B}, 255);");
+            hudBuildSb.AppendLine($"    hudNames.push('{hs.Name}');");
+            hudBuildSb.AppendLine($"    hudSprites.push({varName});");
+            hudBuildSb.AppendLine($"    if (PlayState.instance != null && PlayState.instance.camHUD != null) {{ {varName}.cameras = [PlayState.instance.camHUD]; PlayState.instance.add({varName}); }}");
+
+            hudResetSb.AppendLine($"    var r_{varName} = getHudSprite('{hs.Name}'); if (r_{varName} != null) {{ FlxTween.cancelTweensOf(r_{varName}); r_{varName}.setPosition({hs.X.ToString(System.Globalization.CultureInfo.InvariantCulture)}, {hs.Y.ToString(System.Globalization.CultureInfo.InvariantCulture)}); r_{varName}.alpha = {hs.Alpha.ToString(System.Globalization.CultureInfo.InvariantCulture)}; r_{varName}.visible = {(hs.Visible ? "true" : "false")}; r_{varName}.color = FlxColor.fromRGB({hs.R}, {hs.G}, {hs.B}, 255); }}");
+        }
+
+        var packSb = new StringBuilder();
+        foreach (var kv in notePackActions.OrderBy(k => k.Key))
+        {
+            packSb.AppendLine($"      case {kv.Key}:");
+            foreach (var evObj in kv.Value)
+            {
+                var eProp = evObj.GetType().GetProperty("e");
+                var vProp = evObj.GetType().GetProperty("v");
+                if (eProp?.GetValue(evObj)?.ToString() == "FmmEvent" && vProp != null)
+                {
+                    string vJson = JsonSerializer.Serialize(vProp.GetValue(evObj));
+                    string vHaxe = System.Text.RegularExpressions.Regex.Replace(vJson, "\"([a-zA-Z_][a-zA-Z0-9_]*)\":", "$1:");
+                    packSb.AppendLine($"        applyFmmValue({vHaxe});");
+                }
+            }
+        }
+
         return $$"""
 import funkin.play.stage.Stage;
 import funkin.play.PlayState;
-import funkin.play.character.CharacterDataParser;
+import funkin.data.character.CharacterDataParser;
 import funkin.play.character.CharacterType;
+import flixel.FlxSprite;
 import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;
 import flixel.util.FlxColor;
 
 class {{clsName}} extends Stage {
-  var hiddenProps:Array<String> = {{hiddenArr}};
   var singingProps:Array<String> = {{singingArr}};
+  var hudNames:Array<String> = [];
+  var hudSprites:Array<FlxSprite> = [];
+  var extraCharNames:Array<String> = [];
+  var extraChars:Array<Dynamic> = [];
 
   public function new() {
     super('{{slug}}');
   }
 
-  function applyInitialVisibility():Void {
-    for (pName in hiddenProps) {
-      var p = getNamedProp(pName);
-      if (p != null) p.visible = false;
+  function getHudSprite(name:String):FlxSprite {
+    for (i in 0...hudNames.length) {
+      if (hudNames[i] == name) return hudSprites[i];
     }
-    {{(hideBf ? "var bf = getBoyfriend(); if (bf != null) bf.visible = false;" : "")}}
-    {{(hideDad ? "var dad = getDad(); if (dad != null) dad.visible = false;" : "")}}
-    {{(hideGf ? "var gf = getGirlfriend(); if (gf != null) gf.visible = false;" : "")}}
+    return null;
   }
+
+  function getExtraChar(name:String):Dynamic {
+    for (i in 0...extraCharNames.length) {
+      if (extraCharNames[i] == name) return extraChars[i];
+    }
+    return null;
+  }
+
+  function setExtraChar(name:String, ch:Dynamic):Void {
+    for (i in 0...extraCharNames.length) {
+      if (extraCharNames[i] == name) {
+        extraChars[i] = ch;
+        return;
+      }
+    }
+  }
+
+  function applyInit(tKind:String, tName:String, vis:Bool, alpha:Float, r:Int, g:Int, b:Int):Void {
+    var obj:Dynamic = resolveTarget(tKind, tName);
+    if (obj == null) return;
+    FlxTween.cancelTweensOf(obj);
+    obj.visible = vis;
+    obj.alpha = alpha;
+    obj.color = FlxColor.fromRGB(r, g, b, 255);
+  }
+
+  function applyInitialState():Void {
+{{initSb}}{{extraResetSb}}{{hudResetSb}}  }
 
   public override function buildStage():Void {
     super.buildStage();
-    applyInitialVisibility();
+    hudNames = [];
+    hudSprites = [];
+    extraCharNames = [];
+    extraChars = [];
+{{extraBuildSb}}{{hudBuildSb}}    applyInitialState();
+  }
+
+  public override function onDestroy(event):Void {
+    super.onDestroy(event);
+    for (spr in hudSprites) {
+      if (spr != null) {
+        FlxTween.cancelTweensOf(spr);
+        if (PlayState.instance != null) PlayState.instance.remove(spr);
+      }
+    }
+    hudNames = [];
+    hudSprites = [];
   }
 
   public override function onCountdownStart(event):Void {
     super.onCountdownStart(event);
-    applyInitialVisibility();
+    applyInitialState();
   }
 
   public override function onSongRetry(event):Void {
     super.onSongRetry(event);
-    applyInitialVisibility();
+    applyInitialState();
   }
 
   public override function onBeatHit(event):Void {
@@ -1341,7 +2110,9 @@ class {{clsName}} extends Stage {
     if (tKind == 'bf') return getBoyfriend();
     if (tKind == 'dad') return getDad();
     if (tKind == 'gf') return getGirlfriend();
+    if (tKind == 'extraChar') return getExtraChar(tName);
     if (tKind == 'prop') return getNamedProp(tName);
+    if (tKind == 'hud') return getHudSprite(tName);
     return null;
   }
 
@@ -1358,19 +2129,57 @@ class {{clsName}} extends Stage {
     }
   }
 
-  public override function onSongEvent(scriptEvent):Void {
-    super.onSongEvent(scriptEvent);
-    if (scriptEvent == null || scriptEvent.eventData == null) return;
-    if (scriptEvent.eventData.eventKind != 'FmmEvent') return;
+  function runPack(packIdx:Int):Void {
+    switch (packIdx) {
+{{packSb}}      default:
+    }
+  }
 
+  public override function onNoteHit(event):Void {
+    super.onNoteHit(event);
+    if (event == null || event.note == null) return;
+    var k:String = event.note.kind;
+    if (k == null || k == '') return;
+    var parts = k.split('_');
+    if (parts.length == 0 || parts[0] != 'fmm') return;
+    var firedPress:Bool = false;
+    var isNeg:Bool = false;
+    for (pt in parts) {
+      if (pt == 'neg') isNeg = true;
+      else if (pt.length > 1 && pt.charAt(0) == 'p') {
+        var idx = Std.parseInt(pt.substr(1));
+        if (idx != null) { runPack(idx); firedPress = true; }
+      }
+    }
+    if (isNeg && !firedPress && PlayState.instance != null && event.note.noteData != null && event.note.noteData.getMustHitNote()) {
+      PlayState.instance.health = Math.max(0.02, PlayState.instance.health - 0.35);
+    }
+  }
+
+  public override function onNoteMiss(event):Void {
+    super.onNoteMiss(event);
+    if (event == null || event.note == null) return;
+    var k:String = event.note.kind;
+    if (k == null || k == '') return;
+    var parts = k.split('_');
+    if (parts.length == 0 || parts[0] != 'fmm') return;
+    for (pt in parts) {
+      if (pt.length > 1 && pt.charAt(0) == 'm') {
+        var idx = Std.parseInt(pt.substr(1));
+        if (idx != null) runPack(idx);
+      }
+    }
+  }
+
+  function applyFmmValue(v:Dynamic):Void {
     var ps = PlayState.instance;
-    var v = scriptEvent.eventData.value;
     if (ps == null || v == null) return;
 
     var kind:String = v.kind;
 
     if (kind == 'flash') {
-      if (ps.camGame != null) ps.camGame.flash(FlxColor.fromRGB(Std.int(v.r), Std.int(v.g), Std.int(v.b), 255), v.dur, null, true);
+      var fa:Int = (v.a != null) ? Std.int(v.a) : 255;
+      if (ps.camGame != null) ps.camGame.flash(FlxColor.fromRGB(Std.int(v.r), Std.int(v.g), Std.int(v.b), fa), v.dur, null, true);
       return;
     }
     if (kind == 'shake') {
@@ -1383,9 +2192,11 @@ class {{clsName}} extends Stage {
     }
     if (kind == 'health') {
       var h:Float = ps.health;
+      var minH:Float = (v.minH != null) ? v.minH : 0.02;
+      if (minH < 0.02) minH = 0.02;
       if (v.op == 'set') h = v.val;
       else if (v.op == 'add') h += v.val;
-      else h -= v.val;
+      else h = Math.max(minH, h - v.val);
       ps.health = Math.max(0.02, Math.min(2.0, h));
       return;
     }
@@ -1399,14 +2210,28 @@ class {{clsName}} extends Stage {
     if (kind == 'swapChar') {
       var newChar = CharacterDataParser.fetchCharacter(v.charId);
       if (newChar == null) return;
-      var oldChar:Dynamic = resolveTarget(v.tKind, '');
+      var oldChar:Dynamic = resolveTarget(v.tKind, v.tName != null ? v.tName : '');
       var prevColor:Int = (oldChar != null) ? oldChar.color : 0xFFFFFF;
-      var cType = (v.tKind == 'bf') ? CharacterType.BF : ((v.tKind == 'gf') ? CharacterType.GF : CharacterType.DAD);
-      if (oldChar != null) remove(oldChar);
+      var prevVis:Bool = (oldChar != null) ? oldChar.visible : true;
+      var prevAlpha:Float = (oldChar != null) ? oldChar.alpha : 1.0;
+      var prevZ:Int = (oldChar != null) ? oldChar.zIndex : 100;
+      var prevSX:Float = (oldChar != null && oldChar.scrollFactor != null) ? oldChar.scrollFactor.x : 1.0;
+      var prevSY:Float = (oldChar != null && oldChar.scrollFactor != null) ? oldChar.scrollFactor.y : 1.0;
+      if (oldChar != null) {
+        oldChar.visible = false;
+        remove(oldChar);
+      }
+      var cType = (v.tKind == 'bf') ? CharacterType.BF : ((v.tKind == 'gf') ? CharacterType.GF : ((v.tKind == 'dad') ? CharacterType.DAD : CharacterType.OTHER));
       addCharacter(newChar, cType);
-      newChar.visible = true;
-      newChar.alpha = 1.0;
+      newChar.zIndex = prevZ;
+      newChar.scrollFactor.set(prevSX, prevSY);
+      if (v.fx != null && v.fy != null) {
+        newChar.setPosition(v.fx - newChar.characterOrigin.x, v.fy - newChar.characterOrigin.y);
+      }
+      newChar.visible = prevVis;
+      newChar.alpha = prevAlpha;
       newChar.color = prevColor;
+      if (v.tKind == 'extraChar') setExtraChar(v.tName, newChar);
       refresh();
       return;
     }
@@ -1414,11 +2239,40 @@ class {{clsName}} extends Stage {
     var obj:Dynamic = resolveTarget(v.tKind, v.tName);
     if (obj == null) return;
 
-    if (kind == 'vis') {
+    if (kind == 'chartChange') {
+      if (v.sl == 0) obj.characterType = CharacterType.BF;
+      else if (v.sl == 1) obj.characterType = CharacterType.DAD;
+      else obj.characterType = CharacterType.OTHER;
+      try { obj.playAnimation('idle', true, false); } catch (e:Dynamic) {}
+    } else if (kind == 'swapProp') {
+      if (v.isAnim == true) {
+        obj.frames = Paths.getSparrowAtlas(v.asset);
+        if (v.anims != null) {
+          var animArr:Array<Dynamic> = v.anims;
+          for (an in animArr) {
+            obj.animation.addByPrefix(an.name, an.prefix, an.fps, an.looped);
+          }
+        } else {
+          obj.animation.addByPrefix('idle', 'idle_', 24, true);
+        }
+        obj.animation.play('idle');
+      } else {
+        obj.loadGraphic(Paths.image(v.asset));
+      }
+      if (v.sx != null && v.sy != null) {
+        obj.scale.set(v.sx, v.sy);
+        if (obj.updateHitbox != null) obj.updateHitbox();
+      }
+      if (v.x != null && v.y != null) {
+        obj.setPosition(v.x, v.y);
+      }
+      if (v.isPixel != null) obj.antialiasing = (v.isPixel != true);
+    } else if (kind == 'vis') {
       var show:Bool = (v.val == true);
       obj.visible = show;
       if (show && obj.alpha <= 0.001) obj.alpha = 1.0;
     } else if (kind == 'alpha') {
+      FlxTween.cancelTweensOf(obj);
       if (v.dur > 0.01) FlxTween.tween(obj, { alpha: v.val }, v.dur, { ease: resolveEase(v.ease) });
       else obj.alpha = v.val;
     } else if (kind == 'sing') {
@@ -1436,6 +2290,7 @@ class {{clsName}} extends Stage {
     } else if (kind == 'tint') {
       obj.color = FlxColor.fromRGB(Std.int(v.r), Std.int(v.g), Std.int(v.b), 255);
     } else if (kind == 'move') {
+      FlxTween.cancelTweensOf(obj);
       var scaleChanged:Bool = obj.scale != null && (Math.abs(obj.scale.x - v.sx) > 0.005 || Math.abs(obj.scale.y - v.sy) > 0.005);
       if (v.dur > 0.01) {
         FlxTween.tween(obj, { x: v.x, y: v.y }, v.dur, { ease: resolveEase(v.ease) });
@@ -1450,9 +2305,29 @@ class {{clsName}} extends Stage {
       }
     }
   }
+
+  public override function onSongEvent(scriptEvent):Void {
+    super.onSongEvent(scriptEvent);
+    if (scriptEvent == null || scriptEvent.eventData == null) return;
+    if (scriptEvent.eventData.eventKind != 'FmmEvent') return;
+    applyFmmValue(scriptEvent.eventData.value);
+  }
 }
 """;
     }
+
+    private static (string Ease, string? EaseDir) SplitVSliceEase(string? fmmEase) => (fmmEase ?? "linear").ToLowerInvariant() switch
+    {
+        "circ" => ("circ", "Out"),
+        "quad" => ("quad", "Out"),
+        "cubic" => ("cubic", "Out"),
+        "sine" => ("sine", "Out"),
+        "expo" => ("expo", "Out"),
+        "bounce" => ("bounce", "Out"),
+        "elastic" => ("elastic", "Out"),
+        "default" => ("expo", "Out"),
+        _ => ("linear", null)
+    };
 
     private static string MapVSliceEase(string? fmmEase) => (fmmEase ?? "linear").ToLowerInvariant() switch
     {
