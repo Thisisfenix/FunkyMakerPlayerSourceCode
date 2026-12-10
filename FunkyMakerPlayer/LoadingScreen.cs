@@ -3,19 +3,25 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Audio;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace FunkyMakerPlayer;
 
 /// <summary>
-/// Loading screen shown while a level loads.
+/// Loading screen shown while a level loads: a sticker transition in the style of FNF's.
 ///
 /// Phases:
-///   Loading  — cats pop in randomly all over the screen while the file loads.
-///              Title + "Loading..." + PROGRESS PERCENTAGE shown on top.
-///   Ready    — all cats visible, "Press ENTER to play" pulses.
-///   Clearing — player pressed Enter: cats fade out randomly.
+///   Loading  — stickers (Assets/LoadingScreen/Stickers/*.png) are slapped all over the screen in a
+///              random order, each with a "slap" sound; the last one is AnkushCat as a big polaroid in
+///              the middle. A card at the bottom shows the title, the current step and the progress.
+///   Ready    — everything placed and the level loaded: "Press ENTER to play" pulses (online: waits for
+///              the other players and the server countdown).
+///   Clearing — the stickers peel off in a random order (with "peel" sounds), revealing the level's
+///              scene, which Game1 already draws behind this screen.
 ///   Done     — fully cleared, Game1 starts the countdown.
+///
+/// Sounds: Assets/sounds/stickers/sticker1-8.ogg (used for both landing and peeling, random pitch). Textures and sounds are loaded once and shared between loading screens.
 /// </summary>
 public class LoadingScreen
 {
@@ -26,7 +32,16 @@ public class LoadingScreen
     public float LoadingProgress { get; set; } = 0f;  // 0.0 to 1.0
     public string CurrentStep { get; set; } = "Initializing...";
 
-    private readonly string      _levelName;
+    /// <summary>
+    /// Every sticker (and the AnkushCat polaroid) has landed: the screen is fully covered. The level
+    /// load waits for this before it starts, like FNF (read from the loading thread).
+    /// </summary>
+    public bool IsCovered => _covered;
+    private volatile bool _covered;
+
+    /// <summary>Title on the card (Game1 sets the real level name once it is known).</summary>
+    public string LevelName { get; set; } = "";
+
     private readonly Texture2D   _pixel;
     private readonly SpriteFont? _font;
     private readonly Texture2D?  _catTex;
@@ -51,43 +66,69 @@ public class LoadingScreen
     /// <summary>Room match mode (Protocol.Mode*): "Waiting for &lt;name&gt;" is only said in Versus.</summary>
     public string RoomMode { get; set; } = "";
 
-    // ── Cat grid ─────────────────────────────────────────────────────────────
-    private struct CatCell
+    // ── Stickers ─────────────────────────────────────────────────────────────
+    /// <summary>Shipped sticker names, for the APK fallback (Android may not have extracted new assets).</summary>
+    private static readonly string[] KnownStickers =
     {
-        public float AppearDelay;   // seconds until this cat pops in
-        public float ClearDelay;    // seconds after Enter until this cat fades
-        public float Alpha;
-        public float Scale;         // pop-in bounce scale
-        public float Rotation;      // slight random tilt per cat
-        public bool  Appeared;
+        "AnkushSticker1", "AnkushSticker2", "AnkushSticker3",
+        "AbelitoSticker1", "AbelitoSticker2", "AbelitoSticker3",
+        "AnnaSticker1", "AnnaSticker2", "AnnaSticker3",
+    };
+    private static Dictionary<string, Texture2D>? _sharedStickers;
+    private readonly List<Texture2D> _stickerTex;
+
+    /// <summary>
+    /// The sticker textures by file name (no extension), loaded once and shared (the credits use them
+    /// as avatars too). Empty if the assets are missing.
+    /// </summary>
+    public static IReadOnlyDictionary<string, Texture2D> GetStickers(GraphicsDevice gd, string? assetsRoot)
+    {
+        if (_sharedStickers == null || _sharedStickers.Values.Any(t => t.IsDisposed))
+            _sharedStickers = LoadStickers(gd, assetsRoot);
+        return _sharedStickers;
     }
 
-    private CatCell[,] _grid  = new CatCell[0, 0];
-    private int   _cols, _rows;
-    private int   _catSize    = 160;   // big cats — fills screen nicely
-    private float _timer      = 0f;
-    private float _clearTimer = 0f;
+    private struct Sticker
+    {
+        public int     Tex;        // index into _stickerTex (-1 = the AnkushCat polaroid)
+        public Vector2 Pos;
+        public float   Height;     // drawn height in screen px
+        public float   Rotation;
+        public float   AppearAt;   // seconds after the screen opened
+        public float   PeelAt;     // seconds after clearing started
+        public float   PeelDir;    // -1 / +1: which way it twists when peeled
+        public bool    Slapped;    // its slap sound was handled
+        public bool    Peeled;     // its peel sound was handled
+    }
 
-    private const float FILL_WINDOW  = 1.2f;  // spread appear delays over this many seconds
-    private const float CLEAR_WINDOW = 0.5f;  // spread clear  delays over this many seconds
-    private const float POP_SPEED    = 12f;   // scale-in speed
-    private const float FADE_SPEED   = 8f;    // fade-out speed
+    private Sticker[] _stickers = Array.Empty<Sticker>();
+    private int   _builtW, _builtH;
+    private float _fillEnd;          // time the last sticker lands
+    private float _clearEnd;         // clearing time when the last sticker is gone
+    private float _timer;
+    private float _clearTimer;
+    private float _sfxCooldown;
+
+    private const float FILL_WINDOW  = 0.9f;   // stickers land over this many seconds (FNF: ~0.9 s)
+    private const float HERO_DELAY   = 0.12f;  // the AnkushCat polaroid lands after the rest
+    private const float CLEAR_WINDOW = 0.55f;  // peel start times spread over this many seconds
+    private const float POP_TIME     = 0.09f;  // slap "squash" duration
+    private const float PEEL_TIME    = 0.16f;  // one sticker's peel animation
+    private const float SLAP_GAP     = 0.035f; // minimum time between two sticker sounds
 
     // ── UI animation ─────────────────────────────────────────────────────────
-    private float _uiAlpha   = 0f;   // fades in once loading starts
-    private float _rotation  = 0f;   // spinning cat in center (while loading)
-    private float _dotTimer  = 0f;
-    private int   _dotCount  = 0;
-    private float _pulse     = 0f;   // "Press ENTER" pulse
+    private float _uiAlpha = 0f;
+    private float _pulse   = 0f;   // "Press ENTER" pulse
 
     // ── Constructor ──────────────────────────────────────────────────────────
     public LoadingScreen(string levelName, Texture2D pixel, SpriteFont? font,
                          string? assetsRoot, GraphicsDevice gd, bool isMultiplayer = false)
     {
-        _levelName = levelName;
+        LevelName  = levelName;
         _pixel     = pixel;
         _font      = font;
         _isMultiplayer = isMultiplayer;
+        _assetsRoot ??= assetsRoot;
 
         if (_sharedCatTex != null && !_sharedCatTex.IsDisposed)
         {
@@ -111,81 +152,169 @@ public class LoadingScreen
                 _catTex = null;
             }
         }
+
+        _stickerTex = GetStickers(gd, assetsRoot).Values.ToList();
     }
 
-    // ── Init grid (called once we know the render-target size) ───────────────
-    private void EnsureGrid(int sw, int sh)
+    private static Dictionary<string, Texture2D> LoadStickers(GraphicsDevice gd, string? assetsRoot)
     {
-        int cols = sw / _catSize + 2;
-        int rows = sh / _catSize + 2;
-        if (_cols == cols && _rows == rows) return;
-
-        _cols = cols;
-        _rows = rows;
-        _grid = new CatCell[_cols, _rows];
-
-        var rng = new Random();
-        for (int x = 0; x < _cols; x++)
-        for (int y = 0; y < _rows; y++)
+        var list = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            _grid[x, y] = new CatCell
+            string? dir = assetsRoot != null ? Path.Combine(assetsRoot, "LoadingScreen", "Stickers") : null;
+            if (dir != null && Directory.Exists(dir))
             {
-                AppearDelay = (float)rng.NextDouble() * FILL_WINDOW,
-                ClearDelay  = (float)rng.NextDouble() * CLEAR_WINDOW,
-                Alpha       = 0f,
-                Scale       = 0f,
-                Rotation    = (float)(rng.NextDouble() - 0.5) * 0.3f,  // ±~17°
-                Appeared    = false,
-            };
+                foreach (string f in Directory.GetFiles(dir, "*.png").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        var tex = FnmmSceneRenderer.LoadTextureViaImageSharp(gd, File.ReadAllBytes(f));
+                        if (tex != null) list[Path.GetFileNameWithoutExtension(f)] = tex;
+                    }
+                    catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sticker {Path.GetFileName(f)}: {ex.Message}"); }
+                }
+            }
+            if (list.Count == 0)
+            {
+                // Android: assets extracted by an older version don't have the stickers; read the APK.
+                foreach (string name in KnownStickers)
+                {
+                    var bytes = ReadPackaged($"LoadingScreen/Stickers/{name}.png");
+                    if (bytes == null) continue;
+                    try
+                    {
+                        var tex = FnmmSceneRenderer.LoadTextureViaImageSharp(gd, bytes);
+                        if (tex != null) list[name] = tex;
+                    }
+                    catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sticker {name}: {ex.Message}"); }
+                }
+            }
         }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[LoadingScreen] Could not load stickers: {ex.Message}");
+        }
+        Console.WriteLine($"[LoadingScreen] {list.Count} stickers loaded");
+        return list;
+    }
+
+    /// <summary>Reads a file from the app package (APK assets / content root), or null.</summary>
+    private static byte[]? ReadPackaged(string relPath)
+    {
+        foreach (string p in new[] { relPath, "Assets/" + relPath })
+        {
+            try
+            {
+                using var s = TitleContainer.OpenStream(p);
+                using var ms = new MemoryStream();
+                s.CopyTo(ms);
+                return ms.ToArray();
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    // ── Sticker layout (rebuilt when the render-target size changes) ─────────
+    private void EnsureStickers(int sw, int sh)
+    {
+        if (_builtW == sw && _builtH == sh) return;
+        _builtW = sw;
+        _builtH = sh;
+
+        var rng  = new Random();
+        float Rnd(float a, float b) => a + (float)rng.NextDouble() * (b - a);
+        float baseH = sh * 0.27f;
+        int texCount = _stickerTex.Count > 0 ? _stickerTex.Count : 1;
+
+        // Walk the screen in loose rows (like FNF): enough overlap that no gap stays black.
+        var list = new List<Sticker>();
+        for (float y = -baseH * 0.2f; y < sh + baseH * 0.3f; y += baseH * Rnd(0.42f, 0.55f))
+        {
+            for (float x = -baseH * Rnd(0.1f, 0.5f); x < sw + baseH * 0.4f; x += baseH * Rnd(0.55f, 0.75f))
+            {
+                list.Add(new Sticker
+                {
+                    Tex      = rng.Next(texCount),
+                    Pos      = new Vector2(x, y + Rnd(-0.12f, 0.12f) * baseH),
+                    Height   = baseH * Rnd(0.85f, 1.15f),
+                    Rotation = Rnd(-0.65f, 0.65f),
+                    PeelDir  = rng.Next(2) == 0 ? -1f : 1f,
+                });
+            }
+        }
+
+        // Random landing order; drawing order = landing order, so later ones go on top.
+        var order = list.OrderBy(_ => rng.Next()).ToList();
+        for (int i = 0; i < order.Count; i++)
+        {
+            var s = order[i];
+            s.AppearAt = FILL_WINDOW * i / Math.Max(1, order.Count);
+            order[i] = s;
+        }
+        var peelOrder = Enumerable.Range(0, order.Count).OrderBy(_ => rng.Next()).ToArray();
+        for (int i = 0; i < peelOrder.Length; i++)
+        {
+            var s = order[peelOrder[i]];
+            s.PeelAt = 0.06f + CLEAR_WINDOW * i / Math.Max(1, peelOrder.Length);
+            order[peelOrder[i]] = s;
+        }
+
+        // The AnkushCat polaroid lands last (on top of everything) and peels off first.
+        if (_catTex != null)
+        {
+            order.Add(new Sticker
+            {
+                Tex      = -1,
+                Rotation = Rnd(-0.1f, 0.1f),
+                AppearAt = FILL_WINDOW + HERO_DELAY,
+                PeelAt   = 0f,
+                PeelDir  = 1f,
+            });
+        }
+
+        // A rebuild mid-transition (window resized) must not replay every sound at once.
+        for (int i = 0; i < order.Count; i++)
+        {
+            var s = order[i];
+            s.Slapped = _timer >= s.AppearAt;
+            s.Peeled  = CurrentPhase == Phase.Clearing && _clearTimer >= s.PeelAt;
+            order[i] = s;
+        }
+
+        _stickers = order.ToArray();
+        _fillEnd  = _stickers.Length > 0 ? _stickers.Max(s => s.AppearAt) + POP_TIME : 0f;
+        _clearEnd = _stickers.Length > 0 ? _stickers.Max(s => s.PeelAt) + PEEL_TIME : 0f;
     }
 
     // ── Update ───────────────────────────────────────────────────────────────
     public void Update(float dt, bool loadComplete, bool enterPressed, int sw, int sh, bool startCountdown = false)
     {
-        EnsureGrid(sw, sh);
+        EnsureStickers(sw, sh);
 
-        _timer    += dt;
-        _uiAlpha   = Math.Min(1f, _uiAlpha + dt * 3f);
-        _rotation += dt * 2.5f;
-        _pulse    += dt * 4f;
-
-        _dotTimer += dt;
-        if (_dotTimer >= 0.4f) { _dotTimer = 0f; _dotCount = (_dotCount + 1) % 4; }
+        // A load hitch can give one huge dt: cap it so the animation is still seen.
+        float step = Math.Min(dt, 0.05f);
+        _timer       += step;
+        _pulse       += dt * 4f;
+        _sfxCooldown -= dt;
 
         switch (CurrentPhase)
         {
             case Phase.Loading:
             {
-                // Cats pop in randomly while loading
-                for (int x = 0; x < _cols; x++)
-                for (int y = 0; y < _rows; y++)
-                {
-                    ref var cell = ref _grid[x, y];
-                    if (_timer >= cell.AppearDelay)
-                    {
-                        cell.Appeared = true;
-                        cell.Scale = Math.Min(1f, cell.Scale + dt * POP_SPEED);
-                        cell.Alpha = Math.Min(1f, cell.Alpha + dt * POP_SPEED);
-                    }
-                }
-                if (loadComplete)
+                _uiAlpha = Math.Min(1f, _uiAlpha + dt * 6f);
+                SlapDueStickers();
+                if (_builtW > 0 && _timer >= _fillEnd) _covered = true;
+                if (loadComplete && _covered)
                     CurrentPhase = Phase.Ready;
                 break;
             }
 
             case Phase.Ready:
             {
-                // Make sure all cats are fully visible
-                for (int x = 0; x < _cols; x++)
-                for (int y = 0; y < _rows; y++)
-                {
-                    ref var cell = ref _grid[x, y];
-                    cell.Appeared = true;
-                    cell.Scale = Math.Min(1f, cell.Scale + dt * POP_SPEED);
-                    cell.Alpha = Math.Min(1f, cell.Alpha + dt * POP_SPEED);
-                }
-                
+                _uiAlpha = Math.Min(1f, _uiAlpha + dt * 6f);
+                SlapDueStickers();
+
                 // In multiplayer: wait for both players ready AND server countdown signal
                 // In single player: wait for ENTER key
                 if (_isMultiplayer)
@@ -196,7 +325,7 @@ public class LoadingScreen
                         _lastLoggedWaitState = waitState;
                         Console.WriteLine($"[LoadingScreen] Waiting: countdown={startCountdown}, P1={Player1Ready}, P2={Player2Ready}");
                     }
-                    
+
                     // Only start clearing when server sends countdown signal
                     if (startCountdown && Player1Ready && Player2Ready)
                     {
@@ -205,284 +334,335 @@ public class LoadingScreen
                         _clearTimer  = 0f;
                     }
                 }
-                else
+                else if (enterPressed)
                 {
-                    // Single player: start when ENTER is pressed
-                    if (enterPressed)
-                    {
-                        CurrentPhase = Phase.Clearing;
-                        _clearTimer  = 0f;
-                    }
+                    CurrentPhase = Phase.Clearing;
+                    _clearTimer  = 0f;
                 }
                 break;
             }
 
             case Phase.Clearing:
             {
-                _clearTimer += dt;
-                bool allOut = true;
-                for (int x = 0; x < _cols; x++)
-                for (int y = 0; y < _rows; y++)
+                _clearTimer += step;
+                _uiAlpha = Math.Max(0f, _uiAlpha - dt * 8f);
+                for (int i = _stickers.Length - 1; i >= 0; i--)
                 {
-                    ref var cell = ref _grid[x, y];
-                    if (_clearTimer >= cell.ClearDelay)
-                        cell.Alpha = Math.Max(0f, cell.Alpha - dt * FADE_SPEED);
-                    if (cell.Alpha > 0f) allOut = false;
+                    ref var s = ref _stickers[i];
+                    if (s.Peeled || _clearTimer < s.PeelAt) continue;
+                    s.Peeled = true;
+                    PlaySticker(peel: true);
                 }
-                // Also fade UI text
-                _uiAlpha = Math.Max(0f, _uiAlpha - dt * FADE_SPEED);
-                if (allOut)
+                if (_clearTimer >= _clearEnd)
                     CurrentPhase = Phase.Done;
                 break;
             }
         }
     }
 
+    private void SlapDueStickers()
+    {
+        for (int i = 0; i < _stickers.Length; i++)
+        {
+            ref var s = ref _stickers[i];
+            if (s.Slapped || _timer < s.AppearAt) continue;
+            s.Slapped = true;
+            PlaySticker(peel: false, force: s.Tex == -1);
+        }
+    }
+
+    // ── Sounds ───────────────────────────────────────────────────────────────
+    private static string? _assetsRoot;
+    private static readonly Dictionary<string, SoundEffect?> _sfxCache = new();
+    private static readonly Random _sfxRng = new();
+    private static readonly string[] StickerSounds =
+        { "sticker1", "sticker2", "sticker3", "sticker4", "sticker5", "sticker6", "sticker7", "sticker8" };
+
+    private void PlaySticker(bool peel, bool force = false)
+    {
+        // Dozens of stickers land in under a second: cap the rate so it stays a crisp rattle.
+        if (_sfxCooldown > 0f && !force) return;
+        _sfxCooldown = peel ? SLAP_GAP * 1.4f : SLAP_GAP;
+
+        float volume = Math.Clamp(Game1.MasterVolume * UI.UiSfx.Volume * (peel ? 0.55f : 0.5f) * (force ? 1.5f : 1f), 0f, 1f);
+        if (volume <= 0.001f) return;
+        var names = StickerSounds;
+        var fx = LoadSound(names[_sfxRng.Next(names.Length)]);
+        try { fx?.Play(volume, (float)(_sfxRng.NextDouble() * 0.3 - 0.15), 0f); }
+        catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sound failed: {ex.Message}"); }
+    }
+
+    /// <summary>Plays one sticker sound (slap or peel) at UI volume; used by other screens (credits).</summary>
+    public static void PlayStickerSound(bool peel, string? assetsRoot)
+    {
+        _assetsRoot ??= assetsRoot;
+        float volume = Math.Clamp(Game1.MasterVolume * UI.UiSfx.Volume * 0.6f, 0f, 1f);
+        if (volume <= 0.001f) return;
+        var names = StickerSounds;
+        try { LoadSound(names[_sfxRng.Next(names.Length)])?.Play(volume, (float)(_sfxRng.NextDouble() * 0.3 - 0.15), 0f); }
+        catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sound failed: {ex.Message}"); }
+    }
+
+    private static SoundEffect? LoadSound(string name)
+    {
+        if (_sfxCache.TryGetValue(name, out var cached)) return cached;
+        SoundEffect? fx = null;
+        try
+        {
+            string? path = _assetsRoot != null ? Path.Combine(_assetsRoot, "sounds", "stickers", name + ".ogg") : null;
+            byte[]? bytes = path != null && File.Exists(path) ? File.ReadAllBytes(path) : ReadPackaged($"sounds/stickers/{name}.ogg");
+            if (bytes != null)
+                fx = OggLoader.Load(bytes);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[LoadingScreen] Could not load '{name}.ogg': {ex.Message}");
+        }
+        _sfxCache[name] = fx; // cache failures too
+        return fx;
+    }
+
     // ── Draw ─────────────────────────────────────────────────────────────────
     public void Draw(SpriteBatch sb, int sw, int sh)
     {
         if (CurrentPhase == Phase.Done) return;
+        EnsureStickers(sw, sh);
 
-        // Black background
-        sb.Draw(_pixel, new Rectangle(0, 0, sw, sh), Color.Black);
+        // Background: dark while covered, gone as soon as the peeling starts (the scene shows through).
+        float bgAlpha = CurrentPhase == Phase.Clearing ? Math.Max(0f, 1f - _clearTimer / 0.12f) : 1f;
+        if (bgAlpha > 0f)
+            sb.Draw(_pixel, new Rectangle(0, 0, sw, sh), new Color(14, 11, 24) * bgAlpha);
 
-        // Cat grid
-        if (_catTex != null)
+        // Card geometry first: the polaroid is placed above it.
+        var card = MeasureCard(sw, sh);
+        float heroH = Math.Clamp(card.Y - sh * 0.12f, sh * 0.2f, sh * 0.42f);
+        var heroPos = new Vector2(sw / 2f, card.Y / 2f + sh * 0.015f);
+
+        for (int i = 0; i < _stickers.Length; i++)
         {
-            float halfTex = _catTex.Width / 2f;
-            float scale   = _catSize / (float)_catTex.Width;
+            ref var s = ref _stickers[i];
+            float t = _timer - s.AppearAt;
+            if (t < 0f) continue;
 
-            for (int x = 0; x < _cols; x++)
-            for (int y = 0; y < _rows; y++)
+            // Slap: lands a bit big and squashes into place.
+            float k = Math.Clamp(t / POP_TIME, 0f, 1f);
+            float scale = 1f + 0.28f * (1f - k) * (1f - k);
+            float rot = s.Rotation;
+            float alpha = 1f;
+            var pos = s.Tex == -1 ? heroPos : s.Pos;
+
+            if (CurrentPhase == Phase.Clearing)
             {
-                ref var cell = ref _grid[x, y];
-                if (!cell.Appeared || cell.Alpha <= 0f) continue;
-
-                // Center of this cell
-                float cx = x * _catSize + _catSize / 2f;
-                float cy = y * _catSize + _catSize / 2f;
-                float s  = scale * cell.Scale;
-
-                sb.Draw(_catTex,
-                    new Vector2(cx, cy),
-                    null,
-                    Color.White * cell.Alpha,
-                    cell.Rotation,
-                    new Vector2(halfTex, halfTex),
-                    s,
-                    SpriteEffects.None,
-                    0f);
-            }
-        }
-        else
-        {
-            // Fallback: colored squares
-            for (int x = 0; x < _cols; x++)
-            for (int y = 0; y < _rows; y++)
-            {
-                ref var cell = ref _grid[x, y];
-                if (!cell.Appeared || cell.Alpha <= 0f) continue;
-                int size = (int)(_catSize * cell.Scale);
-                int off  = (_catSize - size) / 2;
-                sb.Draw(_pixel,
-                    new Rectangle(x * _catSize + off, y * _catSize + off, size, size),
-                    Color.Cyan * cell.Alpha);
-            }
-        }
-
-        if (_font == null || _uiAlpha <= 0f) return;
-
-        int scx = sw / 2;
-        int scy = sh / 2;
-
-        // Level title (shadow + main)
-        string title = Safe(_levelName);
-        var titleSz  = _font.MeasureUi(title);
-        var titlePos = new Vector2(scx - titleSz.X / 2f, scy - 60f);
-        sb.DrawUiString(_font, title, titlePos + new Vector2(2, 2), Color.Black   * _uiAlpha);
-        sb.DrawUiString(_font, title, titlePos,                      Color.Yellow  * _uiAlpha);
-
-        // Status line with progress
-        string status;
-        if (CurrentPhase == Phase.Loading)
-        {
-            int percentage = (int)(LoadingProgress * 100f);
-            status = $"{CurrentStep} ({percentage}%)";
-        }
-        else
-        {
-            if (_isMultiplayer && RoomPlayers != null)
-            {
-                var waiting = RoomPlayers.Where(p => !p.Loaded).ToList();
-                if (waiting.Count == 0)
-                    status = "Everyone is ready! Starting...";
-                else if (RoomMode == Multiplayer.Rooms.Protocol.ModeVersus && waiting.Count == 1 && !waiting[0].IsMe)
-                    status = $"Waiting for {waiting[0].Name} ({waiting[0].Side})...";
-                else
-                    status = waiting.Count == 1 ? "Waiting for 1 player to load..." : $"Waiting for {waiting.Count} players to load...";
-            }
-            else if (_isMultiplayer)
-            {
-                // Show clear multiplayer status with player roles
-                if (MyPlayerRole == 1)
+                float p = Math.Clamp((_clearTimer - s.PeelAt) / PEEL_TIME, 0f, 1f);
+                if (p >= 1f) continue;
+                if (p > 0f)
                 {
-                    // I am Player 1 (Boyfriend)
-                    if (Player1Ready && !Player2Ready)
-                    {
-                        status = "Waiting for Player 2 (Enemy)...";
-                    }
-                    else if (!Player1Ready)
-                    {
-                        status = "Loading level...";
-                    }
-                    else
-                    {
-                        status = "Both players ready! Starting...";
-                    }
-                }
-                else if (MyPlayerRole == 2)
-                {
-                    // I am Player 2 (Enemy)
-                    if (Player2Ready && !Player1Ready)
-                    {
-                        status = "Waiting for Player 1 (Boyfriend)...";
-                    }
-                    else if (!Player2Ready)
-                    {
-                        status = "Loading level...";
-                    }
-                    else
-                    {
-                        status = "Both players ready! Starting...";
-                    }
-                }
-                else
-                {
-                    // Role unknown (fallback)
-                    if (!Player1Ready && !Player2Ready)
-                    {
-                        status = "Waiting for both players...";
-                    }
-                    else if (!Player1Ready)
-                    {
-                        status = "Waiting for Player 1...";
-                    }
-                    else if (!Player2Ready)
-                    {
-                        status = "Waiting for Player 2...";
-                    }
-                    else
-                    {
-                        status = "Both players ready!";
-                    }
+                    scale *= 1f + 0.22f * p;
+                    rot   += s.PeelDir * 0.55f * p;
+                    pos.Y -= sh * 0.05f * p;
+                    alpha  = 1f - p * p;
                 }
             }
-            else
+
+            if (s.Tex == -1)
             {
-                status = UI.PointerInput.IsTouch ? "Tap to play" : "Press ENTER or click to play";
+                // Gentle idle motion while waiting, a bounce when ready.
+                if (CurrentPhase == Phase.Loading) rot += MathF.Sin(_timer * 2.6f) * 0.05f;
+                else if (CurrentPhase == Phase.Ready) scale *= 1f + 0.025f * MathF.Sin(_pulse);
+                DrawPolaroid(sb, pos, heroH * scale, rot, alpha);
+                continue;
             }
+
+            if (_stickerTex.Count == 0)
+            {
+                // Fallback without assets: coloured tiles.
+                float sz = s.Height * 0.8f * scale;
+                var col = Color.Lerp(new Color(120, 90, 220), new Color(80, 170, 255), (s.Tex * 37 % 100) / 100f);
+                sb.Draw(_pixel, pos, null, col * alpha, rot, new Vector2(0.5f), new Vector2(sz), SpriteEffects.None, 0f);
+                continue;
+            }
+
+            var tex = _stickerTex[s.Tex % _stickerTex.Count];
+            float ts = s.Height * scale / tex.Height;
+            var origin = new Vector2(tex.Width / 2f, tex.Height / 2f);
+            // Soft drop shadow, then the sticker.
+            sb.Draw(tex, pos + new Vector2(sh * 0.004f, sh * 0.007f), null, Color.Black * (0.35f * alpha), rot, origin, ts, SpriteEffects.None, 0f);
+            sb.Draw(tex, pos, null, Color.White * alpha, rot, origin, ts, SpriteEffects.None, 0f);
         }
 
-        Color statusColor = CurrentPhase == Phase.Ready
-            ? Color.Lerp(Color.White, Color.Yellow, 0.5f + 0.5f * MathF.Sin(_pulse))
-            : Color.White * 0.75f;
+        if (_font != null && _uiAlpha > 0f)
+            DrawCard(sb, sw, sh, card);
+    }
 
-        var statusSz  = _font.MeasureUi(status);
-        var statusPos = new Vector2(scx - statusSz.X / 2f, scy + 30f);
-        sb.DrawUiString(_font, status, statusPos + new Vector2(2, 2), Color.Black   * _uiAlpha);
-        sb.DrawUiString(_font, status, statusPos,                      statusColor   * _uiAlpha);
+    /// <summary>AnkushCat as a polaroid: shadow, white frame (wider at the bottom), photo.</summary>
+    private void DrawPolaroid(SpriteBatch sb, Vector2 center, float photoH, float rot, float alpha)
+    {
+        if (_catTex == null) return;
+        float photoW = photoH * _catTex.Width / _catTex.Height;
+        float border = photoH * 0.06f;
+        float frameW = photoW + border * 2f;
+        float frameH = photoH + border * 3.2f;
+        var unit = new Vector2(0.5f);
+        // The photo sits in the upper part of the frame.
+        var photoOff = new Vector2(0f, -(frameH - photoH) / 2f + border);
+        float c = MathF.Cos(rot), s = MathF.Sin(rot);
+        var photoCenter = center + new Vector2(photoOff.X * c - photoOff.Y * s, photoOff.X * s + photoOff.Y * c);
 
-        // Room matches: who has loaded (while I load too, below the progress bar).
+        sb.Draw(_pixel, center + new Vector2(photoH * 0.02f, photoH * 0.035f), null, Color.Black * (0.45f * alpha), rot, unit, new Vector2(frameW, frameH), SpriteEffects.None, 0f);
+        sb.Draw(_pixel, center, null, new Color(250, 247, 240) * alpha, rot, unit, new Vector2(frameW, frameH), SpriteEffects.None, 0f);
+        sb.Draw(_catTex, photoCenter, null, Color.White * alpha, rot,
+            new Vector2(_catTex.Width / 2f, _catTex.Height / 2f), photoH / _catTex.Height, SpriteEffects.None, 0f);
+    }
+
+    // ── Info card (title, status, progress / players) ────────────────────────
+    private const float TitleScale  = 1.0f;
+    private const float StatusScale = 0.72f;
+
+    private Rectangle MeasureCard(int sw, int sh)
+    {
+        if (_font == null) return new Rectangle(sw / 2, sh, 0, 0);
+        float line = _font.LineSpacing;
+        float contentW = Math.Max(440f, Math.Max(_font.MeasureUi(Safe(LevelName)).X * TitleScale,
+                                                 _font.MeasureUi(StatusText()).X * StatusScale));
+        float extraH;
         if (_isMultiplayer && RoomPlayers != null && RoomPlayers.Count > 0)
         {
-            DrawRoomPlayers(sb, scx, CurrentPhase == Phase.Loading ? scy + 124 : scy + 80);
+            int cols = RoomPlayers.Count > 4 ? 2 : 1;
+            int rows = (RoomPlayers.Count + cols - 1) / cols;
+            contentW = Math.Max(contentW, cols * 380f);
+            extraH = rows * 30f + (CurrentPhase == Phase.Loading ? 34f : 8f);
         }
-        // Multiplayer: Show ready indicators
-        else if (_isMultiplayer && CurrentPhase == Phase.Ready)
+        else if (_isMultiplayer && CurrentPhase != Phase.Loading) extraH = 40f;
+        else extraH = CurrentPhase == Phase.Loading ? 30f : 0f;
+
+        float pad = 22f;
+        int w = (int)Math.Min(sw * 0.94f, contentW + pad * 2f);
+        int h = (int)(pad * 2f + line * TitleScale + 6f + line * StatusScale + extraH);
+        int y = (int)(sh - h - sh * 0.06f);
+        return new Rectangle(sw / 2 - w / 2, y, w, h);
+    }
+
+    private void DrawCard(SpriteBatch sb, int sw, int sh, Rectangle card)
+    {
+        if (_font == null) return;
+        float a = _uiAlpha;
+        int scx = sw / 2;
+
+        sb.Draw(_pixel, new Rectangle(card.X + 5, card.Y + 7, card.Width, card.Height), Color.Black * (0.45f * a));
+        sb.Draw(_pixel, card, new Color(18, 14, 30) * (0.94f * a));
+        var accent = CurrentPhase == Phase.Loading
+            ? Color.Lerp(new Color(0, 180, 255), Color.Yellow, LoadingProgress)
+            : Color.Lerp(Color.Yellow, Color.White, 0.5f + 0.5f * MathF.Sin(_pulse));
+        sb.Draw(_pixel, new Rectangle(card.X, card.Y, card.Width, 5), accent * a);
+        DrawBorder(sb, card, Color.White * (0.12f * a));
+
+        float y = card.Y + 22f;
+
+        // Level title: shrinks to fit the card.
+        string title = Safe(LevelName);
+        float tScale = TitleScale;
+        float maxW = card.Width - 44f;
+        float tw = _font.MeasureUi(title).X;
+        if (tw * tScale > maxW) tScale = Math.Max(0.45f, maxW / tw);
+        DrawCentered(sb, title, scx, y, tScale, Color.Yellow * a);
+        y += _font.LineSpacing * TitleScale + 6f;
+
+        // Status line.
+        string status = StatusText();
+        Color statusColor = CurrentPhase == Phase.Ready
+            ? Color.Lerp(Color.White, Color.Yellow, 0.5f + 0.5f * MathF.Sin(_pulse))
+            : Color.White * 0.8f;
+        DrawCentered(sb, status, scx, y, StatusScale, statusColor * a);
+        y += _font.LineSpacing * StatusScale + 8f;
+
+        // Progress bar (only while loading).
+        if (CurrentPhase == Phase.Loading)
         {
-            int indicatorY = scy + 80;
-            
-            // Player 1 indicator
-            string p1Text = "Player 1 (Boyfriend)";
-            var p1Size = _font.MeasureUi(p1Text);
-            var p1Pos = new Vector2(scx - 150 - p1Size.X / 2f, indicatorY);
-            Color p1Color = Player1Ready ? Color.LimeGreen : Color.Gray;
-            sb.DrawUiString(_font, p1Text, p1Pos + new Vector2(1, 1), Color.Black * _uiAlpha);
-            sb.DrawUiString(_font, p1Text, p1Pos, p1Color * _uiAlpha);
-            
-            // Player 1 checkmark/circle
-            int p1CircleX = (int)(scx - 150);
-            int p1CircleY = indicatorY + 30;
-            if (Player1Ready)
-            {
-                // Green checkmark
-                sb.Draw(_pixel, new Rectangle(p1CircleX - 15, p1CircleY - 15, 30, 30), Color.LimeGreen * _uiAlpha);
-                sb.DrawUiString(_font, "OK", new Vector2(p1CircleX - 10, p1CircleY - 18), Color.White * _uiAlpha);
-            }
-            else
-            {
-                // Gray waiting circle
-                sb.Draw(_pixel, new Rectangle(p1CircleX - 15, p1CircleY - 15, 30, 30), Color.Gray * 0.5f * _uiAlpha);
-                sb.DrawUiString(_font, "...", new Vector2(p1CircleX - 12, p1CircleY - 18), Color.White * _uiAlpha);
-            }
-            
-            // Player 2 indicator
-            string p2Text = "Player 2 (Enemy)";
-            var p2Size = _font.MeasureUi(p2Text);
-            var p2Pos = new Vector2(scx + 150 - p2Size.X / 2f, indicatorY);
-            Color p2Color = Player2Ready ? Color.LimeGreen : Color.Gray;
-            sb.DrawUiString(_font, p2Text, p2Pos + new Vector2(1, 1), Color.Black * _uiAlpha);
-            sb.DrawUiString(_font, p2Text, p2Pos, p2Color * _uiAlpha);
-            
-            // Player 2 checkmark/circle
-            int p2CircleX = (int)(scx + 150);
-            int p2CircleY = indicatorY + 30;
-            if (Player2Ready)
-            {
-                // Green checkmark
-                sb.Draw(_pixel, new Rectangle(p2CircleX - 15, p2CircleY - 15, 30, 30), Color.LimeGreen * _uiAlpha);
-                sb.DrawUiString(_font, "OK", new Vector2(p2CircleX - 10, p2CircleY - 18), Color.White * _uiAlpha);
-            }
-            else
-            {
-                // Gray waiting circle
-                sb.Draw(_pixel, new Rectangle(p2CircleX - 15, p2CircleY - 15, 30, 30), Color.Gray * 0.5f * _uiAlpha);
-                sb.DrawUiString(_font, "...", new Vector2(p2CircleX - 12, p2CircleY - 18), Color.White * _uiAlpha);
-            }
+            int barW = card.Width - 44, barH = 14;
+            var bar = new Rectangle(scx - barW / 2, (int)y, barW, barH);
+            sb.Draw(_pixel, bar, Color.Black * (0.6f * a));
+            int fill = (int)((barW - 4) * Math.Clamp(LoadingProgress, 0f, 1f));
+            if (fill > 0)
+                sb.Draw(_pixel, new Rectangle(bar.X + 2, bar.Y + 2, fill, barH - 4),
+                    Color.Lerp(new Color(0, 180, 255), Color.Yellow, LoadingProgress) * a);
+            DrawBorder(sb, bar, Color.White * (0.35f * a));
+            y += barH + 12f;
         }
 
-        // Progress bar (only during loading)
-        if (CurrentPhase == Phase.Loading && LoadingProgress > 0f)
+        // Room matches: who has loaded.
+        if (_isMultiplayer && RoomPlayers != null && RoomPlayers.Count > 0)
         {
-            int barWidth = 400;
-            int barHeight = 24;
-            int barX = scx - barWidth / 2;
-            int barY = scy + 80;
-
-            // Background (dark)
-            sb.Draw(_pixel, new Rectangle(barX, barY, barWidth, barHeight), 
-                Color.Black * 0.7f * _uiAlpha);
-
-            // Border
-            sb.Draw(_pixel, new Rectangle(barX, barY, barWidth, 2), 
-                Color.White * 0.5f * _uiAlpha);  // Top
-            sb.Draw(_pixel, new Rectangle(barX, barY + barHeight - 2, barWidth, 2), 
-                Color.White * 0.5f * _uiAlpha);  // Bottom
-            sb.Draw(_pixel, new Rectangle(barX, barY, 2, barHeight), 
-                Color.White * 0.5f * _uiAlpha);  // Left
-            sb.Draw(_pixel, new Rectangle(barX + barWidth - 2, barY, 2, barHeight), 
-                Color.White * 0.5f * _uiAlpha);  // Right
-
-            // Fill (progress)
-            int fillWidth = (int)((barWidth - 8) * LoadingProgress);
-            if (fillWidth > 0)
-            {
-                // Gradient effect: cyan to yellow
-                Color fillColor = Color.Lerp(new Color(0, 180, 255), Color.Yellow, LoadingProgress);
-                sb.Draw(_pixel, new Rectangle(barX + 4, barY + 4, fillWidth, barHeight - 8), 
-                    fillColor * _uiAlpha);
-            }
+            DrawRoomPlayers(sb, scx, (int)y);
         }
+        // Old two-player matches: ready indicators.
+        else if (_isMultiplayer && CurrentPhase != Phase.Loading)
+        {
+            DrawReadyChip(sb, "Player 1 (Boyfriend)", Player1Ready, scx - 150, (int)y);
+            DrawReadyChip(sb, "Player 2 (Enemy)",     Player2Ready, scx + 150, (int)y);
+        }
+    }
+
+    private void DrawReadyChip(SpriteBatch sb, string text, bool ready, int cx, int y)
+    {
+        if (_font == null) return;
+        const float scale = 0.6f;
+        var box = new Rectangle(0, y + 4, 22, 22);
+        float tw = _font.MeasureUi(text).X * scale;
+        box.X = (int)(cx - (tw + 32f) / 2f);
+        sb.Draw(_pixel, box, (ready ? Color.LimeGreen : Color.Gray * 0.5f) * _uiAlpha);
+        string mark = ready ? "OK" : "...";
+        var msz = _font.MeasureUi(mark) * 0.45f;
+        sb.DrawUiString(_font, mark, new Vector2(box.Center.X - msz.X / 2f, box.Center.Y - msz.Y / 2f), Color.White * _uiAlpha,
+            0f, Vector2.Zero, 0.45f, SpriteEffects.None, 0f);
+        sb.DrawUiString(_font, text, new Vector2(box.Right + 10, y + (30 - _font.LineSpacing * scale) / 2f),
+            (ready ? Color.LimeGreen : Color.Gray) * _uiAlpha, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+    }
+
+    private string StatusText()
+    {
+        if (CurrentPhase == Phase.Loading)
+            return $"{Safe(CurrentStep)} ({(int)(LoadingProgress * 100f)}%)";
+
+        if (_isMultiplayer && RoomPlayers != null)
+        {
+            var waiting = RoomPlayers.Where(p => !p.Loaded).ToList();
+            if (waiting.Count == 0)
+                return "Everyone is ready! Starting...";
+            if (RoomMode == Multiplayer.Rooms.Protocol.ModeVersus && waiting.Count == 1 && !waiting[0].IsMe)
+                return $"Waiting for {Safe(waiting[0].Name)} ({waiting[0].Side})...";
+            return waiting.Count == 1 ? "Waiting for 1 player to load..." : $"Waiting for {waiting.Count} players to load...";
+        }
+
+        if (_isMultiplayer)
+        {
+            if (MyPlayerRole == 1)
+                return !Player1Ready ? "Loading level..." : !Player2Ready ? "Waiting for Player 2 (Enemy)..." : "Both players ready! Starting...";
+            if (MyPlayerRole == 2)
+                return !Player2Ready ? "Loading level..." : !Player1Ready ? "Waiting for Player 1 (Boyfriend)..." : "Both players ready! Starting...";
+            if (!Player1Ready && !Player2Ready) return "Waiting for both players...";
+            if (!Player1Ready) return "Waiting for Player 1...";
+            if (!Player2Ready) return "Waiting for Player 2...";
+            return "Both players ready!";
+        }
+
+        return UI.PointerInput.IsTouch ? "Tap to play" : "Press ENTER or click to play";
+    }
+
+    private void DrawCentered(SpriteBatch sb, string text, float cx, float y, float scale, Color color)
+    {
+        if (_font == null) return;
+        float w = _font.MeasureUi(text).X * scale;
+        var pos = new Vector2(cx - w / 2f, y);
+        sb.DrawUiString(_font, text, pos + new Vector2(2, 2), Color.Black * (color.A / 255f), 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        sb.DrawUiString(_font, text, pos, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+    }
+
+    private void DrawBorder(SpriteBatch sb, Rectangle r, Color c)
+    {
+        sb.Draw(_pixel, new Rectangle(r.X, r.Y, r.Width, 2), c);
+        sb.Draw(_pixel, new Rectangle(r.X, r.Bottom - 2, r.Width, 2), c);
+        sb.Draw(_pixel, new Rectangle(r.X, r.Y, 2, r.Height), c);
+        sb.Draw(_pixel, new Rectangle(r.Right - 2, r.Y, 2, r.Height), c);
     }
 
     /// <summary>Participants in two columns: name (their colour), side, and OK / ... for loaded.</summary>

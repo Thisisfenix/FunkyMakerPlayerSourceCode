@@ -28,7 +28,7 @@
 >
 > An AI agent that makes significant changes to the engine (new features, reworks, real fixes;
 > not typo fixes or docs only) adds its name to the in-game credits, under **"Built with"**
-> (`FreeplayMenu.cs`, the `creditData` list: one indented line such as `"  Claude (Anthropic)"`).
+> (`FreeplayMenu.Credits.cs`, the `CreditBuiltWithAgents` list: one entry such as `"Claude (Anthropic)"`).
 > If its name is already there, nothing to do.
 
 > **Android 32-bit rule** (owner's request, 2026-11-27)
@@ -250,7 +250,8 @@ Notes:
 │   ├── PauseMenu.cs             pause/restart/settings/exit menu
 │   ├── HudEditor.cs             drag-and-drop HUD layout editor
 │   ├── HudSettings.cs           persisted HUD layout
-│   ├── LoadingScreen.cs         cat loading/ready/clearing screen
+│   ├── LoadingScreen.cs         FNF-style sticker loading/ready/peel screen (§8.6)
+│   ├── FreeplayMenu.Credits.cs  credits screen (people cards with sticker avatars, §10.1)
 │   ├── SongTransition.cs        end-of-song AnkushCat cascade
 │   ├── TouchControls.cs         Android virtual buttons
 │   ├── Updater.cs               GitHub Releases self-update (desktop)
@@ -346,7 +347,10 @@ Notes:
 │   │   └── ui/multiplayer/      multiplayer menu icons (back, connect, create,
 │   │                            join, leaderboard, lock, quickplay, settings)
 │   │   └── ui/character_editor/ Material Design PNG icons for Character Editor & Chart char modal (40 files)
-│   ├── LoadingScreen/           AnkushCat.png
+│   ├── LoadingScreen/           AnkushCat.png (polaroid on the loading screen; also the Android
+│   │                            "assets extracted" probe) + Stickers/*.png (512 px copies, §8.6)
+│   ├── images/Stickers/         sticker source art (~2800 px; NOT loaded at runtime, see §8.6)
+│   ├── sounds/stickers/         sticker1-8.ogg (FNF's sticker key clicks, renamed; loaded with OggLoader)
 │   ├── sounds/ui/               UI sound effects (*.wav, §10.6)
 │   ├── music/online/            online menu music (*.mp3, §10.7)
 │   └── Mobile Control/          touch hitbox art
@@ -1388,6 +1392,27 @@ Editor stage preview); `Game1` delegates to it.
 - Multiplayer skips the local countdown and starts at the server timestamp.
 - `LoadingScreen.Phase`: `Loading → Ready → Clearing → Done`.
   `LoadState`: `Idle → Loading → Finalizing → Done`.
+- **Sticker transition (2026-12-10, FNF-style)**: during `Loading` the stickers from
+  `Assets/LoadingScreen/Stickers/*.png` are slapped over the screen in loose rows (random order over
+  0.9 s, random tilt / size, a "slap" pop), then AnkushCat lands last as a polaroid in the middle. A card
+  near the bottom holds the title, step + %, progress bar and the online player list. **The load only starts
+  once the screen is covered** (like FNF): the `StartLoadingLevel` background task waits for
+  `LoadingScreen.IsCovered` (every sticker + the polaroid landed, ≈1.1 s; capped at 3 s, and it stops
+  waiting if the screen is replaced) before calling `FnmmLoader.Load`; the main thread keeps animating
+  meanwhile. `Ready` then needs the level loaded. `Clearing` peels the stickers off in a random order
+  (≈0.7 s) and drops the dark background at once, so the level scene (already drawn behind by
+  `DrawInternal`) shows through. Sounds: `Assets/sounds/stickers/sticker1-8.ogg` (same set for landing
+  and peeling, random pitch, at most one every 35 ms, volume = Master × SFX), played by `LoadingScreen` itself, not `UiSfx`; the old
+  per-step `LoadTick` was removed. The layout is rebuilt if the render-target size changes (stickers
+  already passed don't replay their sound). Textures are shared (`LoadingScreen.GetStickers`, also
+  used by the credits); the loading-screen SpriteBatch now uses `LinearClamp`.
+  `FinalizeLoadedLevelForGameplay` reuses the existing `LoadingScreen` and only sets `LevelName` (it used to create
+  a second one, which replayed the whole sticker transition).
+  **Sticker art must be the downscaled copies**: the sources in `Assets/images/Stickers/` are
+  ~2800×2400 (≈26 MB VRAM each); the runtime copies are cropped to their alpha bounds and resized to
+  512 px. To add a sticker, put a ≤512 px PNG in `Assets/LoadingScreen/Stickers/` and add its name to
+  `LoadingScreen.KnownStickers` (Android APK fallback: an older extraction marker means new assets
+  may be missing from the extracted folder, so missing files are read with `TitleContainer`).
 - Multiplayer loading waits for both players ready **and** the server
   `CountdownStart` signal.
 - **Fork fix (stuck "Waiting for Player N...")**: an `OpponentReady` that arrives while
@@ -1716,11 +1741,15 @@ Imports (drag-and-drop or picker) call `OnLevelsImported`: refresh, open the
 panel, select the new level, show a toast, and open a "play now?" modal
 (Left/Right toggle, Enter picks, Esc no).
 
-Credits: fade-in screen with clickable links; Esc/Enter/click closes.
+Credits (`FreeplayMenu.Credits.cs`, redesigned 2026-12-10): fade-in screen laid out on a 1180×660
+design box scaled to fit: header, one card per person (`CreditPeople`: name, role, handle/detail, link,
+sticker avatar that slaps in with the sticker sound, accent colour; the whole card is the link), then
+panels `CreditFunkyMaker`, `CreditAssets`, and "Built with" (`CreditBuiltWith` + `CreditBuiltWithAgents`).
+Lines shrink to fit. Clickable links; Esc/Enter/click elsewhere closes.
 (2026-11-20) Content: developers ankush (@thisisankush; also commits as Thisisfenix / AngelJDevex)
 and AbelitoGamer; FMM by KingamesCreator (store links); online menu music from the Duck Game OST;
 UI sounds from Mii Maker / Tomodachi Life (Nintendo); Icons8; osu!mania star rating (ppy/osu, MIT);
-libraries. The text shrinks to fit small windows. Edit `creditData` in `FreeplayMenu.cs`.
+libraries; sticker sounds (Friday Night Funkin'). Edit the arrays at the top of `FreeplayMenu.Credits.cs`.
 
 `Game1` dispatch: `SettingsRequested` → settings overlay; `EditorPickerRequested`
 → `EnterEditorPicker`; `NewChartRequested` → `LevelSelector(startCreateModal:
@@ -2007,7 +2036,7 @@ Menus and editors play short sound effects through `UI/UiSfx.cs`.
     depth (Freeplay 0 → Multiplayer/Editor Hub/gameplay 1 → Level Selector/
     HUD launcher 2 → Chart/HUD editor 3) gives Confirm (deeper) or Back
     (shallower); also Settings/Pause/Game Over/Key binder/style pickers/
-    loading screen (step ticks, ready, start) and error screens.
+    loading screen (ready, start; the sticker sounds are its own, §8.6) and error screens.
   - `FreeplayMenu` and `MultiplayerMenu` wrap `Update` → `UpdateCore` and
     diff a `SfxState` record kept **across frames** (so background-thread
     changes like the update prompt or network "match found" are heard).
@@ -3062,6 +3091,8 @@ sections linked):
   (§12.y). Audio decodes in 1 MB chunks into one exact-size array, and long songs drop to 22050 Hz /
   mono above 24 MB / 64 MB of PCM; free `_level.MusicData` / sprite PNG bytes once decoded (§12.y).
   Network chunk buffers are capped at 8 MB (`LevelTransferClient`).
+- **UI art ships pre-downscaled**: never load artist-size PNGs (e.g. the ~2800 px sticker sources,
+  ≈26 MB VRAM each) for UI; ship a resized copy (≤512 px for stickers) and load that (§8.6).
 - **Textures**: max texture size 2048 on 32-bit GPUs; level texture budget about 96–128 MB and
   8–12 MB per strip, strips over `AtlasPacker.GetDefaultStripVramBudgetBytes()` (20 MB) go through
   `TryPackAtlas` (streams and downscales); the gameplay render target stays at logical 720p (§7).

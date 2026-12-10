@@ -122,10 +122,18 @@ public partial class Game1
         bool chartOnly = _isMultiplayerMatch && MultiplayerSettings.Instance.ChartOnlyMode && !Osu.OsuLibrary.IsOsuChart(path);
         if (chartOnly)
             Console.WriteLine("[Online] Chart-Only mode active: loading chart + music only (skipping all sprites)");
+        var coverScreen = _loadingScreen;
         System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
+                // Like FNF: start loading only once the stickers cover the whole screen (the main
+                // thread keeps animating them meanwhile). Capped in case the screen stops updating.
+                var waitCover = System.Diagnostics.Stopwatch.StartNew();
+                while (coverScreen != null && ReferenceEquals(_loadingScreen, coverScreen) &&
+                       !coverScreen.IsCovered && waitCover.ElapsedMilliseconds < 3000)
+                    System.Threading.Thread.Sleep(15);
+
                 // Pass progress callback to loading screen (capture local ref so main-thread nulling can't NRE)
                 _pendingLevel = FnmmLoader.Load(path, (progress, step) =>
                 {
@@ -232,9 +240,14 @@ public partial class Game1
 
         // Update loading screen with real level name
         // In multiplayer, show loading screen normally and send Ready when done
-        _loadingScreen = new LoadingScreen(
-            _level.LevelName, _pixel!, _font,
-            FindAssetsRoot(), GraphicsDevice, _isMultiplayerMatch);
+        // Keep the same screen (a new one would replay the whole sticker transition); just show
+        // the level's real name.
+        if (_loadingScreen != null)
+            _loadingScreen.LevelName = _level.LevelName;
+        else
+            _loadingScreen = new LoadingScreen(
+                _level.LevelName, _pixel!, _font,
+                FindAssetsRoot(), GraphicsDevice, _isMultiplayerMatch);
         _loadingComplete = true;
 
         if (_isMultiplayerMatch)
@@ -1133,7 +1146,7 @@ public partial class Game1
             {
                 GraphicsDevice.SetRenderTarget(_renderTarget);
                 GraphicsDevice.Clear(Color.Black);
-                _spriteBatch.Begin(samplerState: SamplerState.PointClamp, transformMatrix: RtScaleMatrix);
+                _spriteBatch.Begin(samplerState: SamplerState.LinearClamp, transformMatrix: RtScaleMatrix);
                 _loadingScreen.Draw(_spriteBatch, sw, sh);
                 _spriteBatch.End();
                 

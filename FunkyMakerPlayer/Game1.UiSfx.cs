@@ -121,7 +121,7 @@ public partial class Game1
         // ── Loading screen ───────────────────────────────────────────────────
         if (a.LoadingActive && b.LoadingActive)
         {
-            if (a.LoadingStep != b.LoadingStep) UiSfx.Play(UiSound.LoadTick);
+            // (No tick per loading step any more: the sticker transition makes its own sounds.)
             if (b.LoadingPhase == LoadingScreen.Phase.Loading && a.LoadingPhase == LoadingScreen.Phase.Ready)
                 UiSfx.Play(UiSound.Notice);
             if (b.LoadingPhase == LoadingScreen.Phase.Ready && a.LoadingPhase == LoadingScreen.Phase.Clearing)

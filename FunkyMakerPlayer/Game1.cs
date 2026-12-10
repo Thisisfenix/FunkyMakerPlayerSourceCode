@@ -3181,7 +3181,7 @@ public partial class Game1 : Game
                 var loadCamMatrix = BuildCameraMatrix(sw, sh);
                 DrawSceneOrdered(sw, sh, loadCamMatrix);
             }
-            _spriteBatch.Begin(samplerState: SamplerState.PointClamp, transformMatrix: RtScaleMatrix);
+            _spriteBatch.Begin(samplerState: SamplerState.LinearClamp, transformMatrix: RtScaleMatrix);
             if (_loadingScreen != null)
                 _loadingScreen.Draw(_spriteBatch, sw, sh);
             _spriteBatch.End();
@@ -3555,7 +3555,7 @@ public partial class Game1 : Game
         return icons;
     }
 
-    private static string? FindAssetsRoot()
+    internal static string? FindAssetsRoot()
     {
 #if ANDROID
         // On Android, Assets are bundled in the APK and copied to internal storage
