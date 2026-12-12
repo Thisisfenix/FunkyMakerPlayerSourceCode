@@ -252,7 +252,8 @@ Notes:
 │   ├── HudSettings.cs           persisted HUD layout
 │   ├── LoadingScreen.cs         FNF-style sticker loading/ready/peel screen (§8.6)
 │   ├── FreeplayMenu.Credits.cs  credits screen (people cards with sticker avatars, §10.1)
-│   ├── SongTransition.cs        end-of-song AnkushCat cascade
+│   ├── SongTransition.cs        end-of-song sticker transition (results / game over → menu, §8.6)
+│   ├── StickerCover.cs          shared sticker cover: layout, polaroid, sounds, shared textures (§8.6)
 │   ├── TouchControls.cs         Android virtual buttons
 │   ├── Updater.cs               GitHub Releases self-update (desktop)
 │   ├── DiscordRpc.cs            Rich Presence (desktop only)
@@ -1402,16 +1403,23 @@ Editor stage preview); `Game1` delegates to it.
   meanwhile. `Ready` then needs the level loaded. `Clearing` peels the stickers off in a random order
   (≈0.7 s) and drops the dark background at once, so the level scene (already drawn behind by
   `DrawInternal`) shows through. Sounds: `Assets/sounds/stickers/sticker1-8.ogg` (same set for landing
-  and peeling, random pitch, at most one every 35 ms, volume = Master × SFX), played by `LoadingScreen` itself, not `UiSfx`; the old
-  per-step `LoadTick` was removed. The layout is rebuilt if the render-target size changes (stickers
-  already passed don't replay their sound). Textures are shared (`LoadingScreen.GetStickers`, also
-  used by the credits); the loading-screen SpriteBatch now uses `LinearClamp`.
+  and peeling, random pitch, at most one every 35 ms, volume = Master × SFX), played by the cover itself, not `UiSfx`; the old
+  per-step `LoadTick` was removed. All of the sticker logic lives in **`StickerCover`** (layout in
+  screen fractions, so drawing at another size just scales it; rebuilt only if the aspect ratio
+  changes > 5 %, without replaying passed sounds; `GetStickers` / `GetCatTexture` / `PlaySound` are
+  the shared, load-once assets, also used by the credits). The loading-screen SpriteBatch uses `LinearClamp`.
+- **End-of-song transition** (`SongTransition`, 2026-12-11): the same `StickerCover` (it replaced the
+  old AnkushCat grid). Used after the solo results screen (Continue), game over → menu and the end of an
+  online match. `Filling` (stickers land over the song / results) → `Full` (Game1 swaps to the menu
+  behind, unseen; a dark fill hides the small gaps; 0.35 s hold) → `Clearing` (peel, revealing the
+  menu) → `Done`. Same public API as before, so the Game1 call sites didn't change. Dev harness:
+  `FMP_OPEN=stickers` starts it.
   `FinalizeLoadedLevelForGameplay` reuses the existing `LoadingScreen` and only sets `LevelName` (it used to create
   a second one, which replayed the whole sticker transition).
   **Sticker art must be the downscaled copies**: the sources in `Assets/images/Stickers/` are
   ~2800×2400 (≈26 MB VRAM each); the runtime copies are cropped to their alpha bounds and resized to
   512 px. To add a sticker, put a ≤512 px PNG in `Assets/LoadingScreen/Stickers/` and add its name to
-  `LoadingScreen.KnownStickers` (Android APK fallback: an older extraction marker means new assets
+  `StickerCover.KnownStickers` (Android APK fallback: an older extraction marker means new assets
   may be missing from the extracted folder, so missing files are read with `TitleContainer`).
 - Multiplayer loading waits for both players ready **and** the server
   `CountdownStart` signal.
@@ -3828,7 +3836,7 @@ After any change:
 them): `FMP_WINDOW=1200x540` (window size; 1200x540 = a 2400x1080 phone at half size),
 `FMP_TOUCH_SIM=1.5` (act as a touch screen with that `UiScale.Touch`; `PointerInput.IsTouch` is
 true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:screen] | modsfolder |
-folderaccess | notice | level | pause | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+folderaccess | notice | level | pause | stickers | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
 `create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,

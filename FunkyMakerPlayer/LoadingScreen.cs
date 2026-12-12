@@ -1,9 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
-using Microsoft.Xna.Framework.Audio;
 using Microsoft.Xna.Framework.Graphics;
 
 namespace FunkyMakerPlayer;
@@ -21,7 +19,8 @@ namespace FunkyMakerPlayer;
 ///              scene, which Game1 already draws behind this screen.
 ///   Done     — fully cleared, Game1 starts the countdown.
 ///
-/// Sounds: Assets/sounds/stickers/sticker1-8.ogg (used for both landing and peeling, random pitch). Textures and sounds are loaded once and shared between loading screens.
+/// The stickers themselves (layout, polaroid, sounds, shared textures) live in <see cref="StickerCover"/>,
+/// which the end-of-song <see cref="SongTransition"/> uses too.
 /// </summary>
 public class LoadingScreen
 {
@@ -44,8 +43,6 @@ public class LoadingScreen
 
     private readonly Texture2D   _pixel;
     private readonly SpriteFont? _font;
-    private readonly Texture2D?  _catTex;
-    private static Texture2D?    _sharedCatTex;
     private readonly bool        _isMultiplayer;  // Don't show "Press ENTER" in multiplayer
 
     // Multiplayer ready states
@@ -66,55 +63,8 @@ public class LoadingScreen
     /// <summary>Room match mode (Protocol.Mode*): "Waiting for &lt;name&gt;" is only said in Versus.</summary>
     public string RoomMode { get; set; } = "";
 
-    // ── Stickers ─────────────────────────────────────────────────────────────
-    /// <summary>Shipped sticker names, for the APK fallback (Android may not have extracted new assets).</summary>
-    private static readonly string[] KnownStickers =
-    {
-        "AnkushSticker1", "AnkushSticker2", "AnkushSticker3",
-        "AbelitoSticker1", "AbelitoSticker2", "AbelitoSticker3",
-        "AnnaSticker1", "AnnaSticker2", "AnnaSticker3",
-    };
-    private static Dictionary<string, Texture2D>? _sharedStickers;
-    private readonly List<Texture2D> _stickerTex;
-
-    /// <summary>
-    /// The sticker textures by file name (no extension), loaded once and shared (the credits use them
-    /// as avatars too). Empty if the assets are missing.
-    /// </summary>
-    public static IReadOnlyDictionary<string, Texture2D> GetStickers(GraphicsDevice gd, string? assetsRoot)
-    {
-        if (_sharedStickers == null || _sharedStickers.Values.Any(t => t.IsDisposed))
-            _sharedStickers = LoadStickers(gd, assetsRoot);
-        return _sharedStickers;
-    }
-
-    private struct Sticker
-    {
-        public int     Tex;        // index into _stickerTex (-1 = the AnkushCat polaroid)
-        public Vector2 Pos;
-        public float   Height;     // drawn height in screen px
-        public float   Rotation;
-        public float   AppearAt;   // seconds after the screen opened
-        public float   PeelAt;     // seconds after clearing started
-        public float   PeelDir;    // -1 / +1: which way it twists when peeled
-        public bool    Slapped;    // its slap sound was handled
-        public bool    Peeled;     // its peel sound was handled
-    }
-
-    private Sticker[] _stickers = Array.Empty<Sticker>();
-    private int   _builtW, _builtH;
-    private float _fillEnd;          // time the last sticker lands
-    private float _clearEnd;         // clearing time when the last sticker is gone
-    private float _timer;
-    private float _clearTimer;
-    private float _sfxCooldown;
-
-    private const float FILL_WINDOW  = 0.9f;   // stickers land over this many seconds (FNF: ~0.9 s)
-    private const float HERO_DELAY   = 0.12f;  // the AnkushCat polaroid lands after the rest
-    private const float CLEAR_WINDOW = 0.55f;  // peel start times spread over this many seconds
-    private const float POP_TIME     = 0.09f;  // slap "squash" duration
-    private const float PEEL_TIME    = 0.16f;  // one sticker's peel animation
-    private const float SLAP_GAP     = 0.035f; // minimum time between two sticker sounds
+    // ── Stickers (shared with the end-of-song transition) ────────────────────
+    private readonly StickerCover _cover;
 
     // ── UI animation ─────────────────────────────────────────────────────────
     private float _uiAlpha = 0f;
@@ -128,183 +78,21 @@ public class LoadingScreen
         _pixel     = pixel;
         _font      = font;
         _isMultiplayer = isMultiplayer;
-        _assetsRoot ??= assetsRoot;
-
-        if (_sharedCatTex != null && !_sharedCatTex.IsDisposed)
-        {
-            _catTex = _sharedCatTex;
-        }
-        else if (assetsRoot != null)
-        {
-            try
-            {
-                string catPath = Path.Combine(assetsRoot, "LoadingScreen", "AnkushCat.png");
-                if (File.Exists(catPath))
-                {
-                    using var fs = File.OpenRead(catPath);
-                    _sharedCatTex = Texture2D.FromStream(gd, fs);
-                    _catTex = _sharedCatTex;
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[LoadingScreen] Could not load AnkushCat.png: {ex.Message}");
-                _catTex = null;
-            }
-        }
-
-        _stickerTex = GetStickers(gd, assetsRoot).Values.ToList();
-    }
-
-    private static Dictionary<string, Texture2D> LoadStickers(GraphicsDevice gd, string? assetsRoot)
-    {
-        var list = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            string? dir = assetsRoot != null ? Path.Combine(assetsRoot, "LoadingScreen", "Stickers") : null;
-            if (dir != null && Directory.Exists(dir))
-            {
-                foreach (string f in Directory.GetFiles(dir, "*.png").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
-                {
-                    try
-                    {
-                        var tex = FnmmSceneRenderer.LoadTextureViaImageSharp(gd, File.ReadAllBytes(f));
-                        if (tex != null) list[Path.GetFileNameWithoutExtension(f)] = tex;
-                    }
-                    catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sticker {Path.GetFileName(f)}: {ex.Message}"); }
-                }
-            }
-            if (list.Count == 0)
-            {
-                // Android: assets extracted by an older version don't have the stickers; read the APK.
-                foreach (string name in KnownStickers)
-                {
-                    var bytes = ReadPackaged($"LoadingScreen/Stickers/{name}.png");
-                    if (bytes == null) continue;
-                    try
-                    {
-                        var tex = FnmmSceneRenderer.LoadTextureViaImageSharp(gd, bytes);
-                        if (tex != null) list[name] = tex;
-                    }
-                    catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sticker {name}: {ex.Message}"); }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[LoadingScreen] Could not load stickers: {ex.Message}");
-        }
-        Console.WriteLine($"[LoadingScreen] {list.Count} stickers loaded");
-        return list;
-    }
-
-    /// <summary>Reads a file from the app package (APK assets / content root), or null.</summary>
-    private static byte[]? ReadPackaged(string relPath)
-    {
-        foreach (string p in new[] { relPath, "Assets/" + relPath })
-        {
-            try
-            {
-                using var s = TitleContainer.OpenStream(p);
-                using var ms = new MemoryStream();
-                s.CopyTo(ms);
-                return ms.ToArray();
-            }
-            catch { }
-        }
-        return null;
-    }
-
-    // ── Sticker layout (rebuilt when the render-target size changes) ─────────
-    private void EnsureStickers(int sw, int sh)
-    {
-        if (_builtW == sw && _builtH == sh) return;
-        _builtW = sw;
-        _builtH = sh;
-
-        var rng  = new Random();
-        float Rnd(float a, float b) => a + (float)rng.NextDouble() * (b - a);
-        float baseH = sh * 0.27f;
-        int texCount = _stickerTex.Count > 0 ? _stickerTex.Count : 1;
-
-        // Walk the screen in loose rows (like FNF): enough overlap that no gap stays black.
-        var list = new List<Sticker>();
-        for (float y = -baseH * 0.2f; y < sh + baseH * 0.3f; y += baseH * Rnd(0.42f, 0.55f))
-        {
-            for (float x = -baseH * Rnd(0.1f, 0.5f); x < sw + baseH * 0.4f; x += baseH * Rnd(0.55f, 0.75f))
-            {
-                list.Add(new Sticker
-                {
-                    Tex      = rng.Next(texCount),
-                    Pos      = new Vector2(x, y + Rnd(-0.12f, 0.12f) * baseH),
-                    Height   = baseH * Rnd(0.85f, 1.15f),
-                    Rotation = Rnd(-0.65f, 0.65f),
-                    PeelDir  = rng.Next(2) == 0 ? -1f : 1f,
-                });
-            }
-        }
-
-        // Random landing order; drawing order = landing order, so later ones go on top.
-        var order = list.OrderBy(_ => rng.Next()).ToList();
-        for (int i = 0; i < order.Count; i++)
-        {
-            var s = order[i];
-            s.AppearAt = FILL_WINDOW * i / Math.Max(1, order.Count);
-            order[i] = s;
-        }
-        var peelOrder = Enumerable.Range(0, order.Count).OrderBy(_ => rng.Next()).ToArray();
-        for (int i = 0; i < peelOrder.Length; i++)
-        {
-            var s = order[peelOrder[i]];
-            s.PeelAt = 0.06f + CLEAR_WINDOW * i / Math.Max(1, peelOrder.Length);
-            order[peelOrder[i]] = s;
-        }
-
-        // The AnkushCat polaroid lands last (on top of everything) and peels off first.
-        if (_catTex != null)
-        {
-            order.Add(new Sticker
-            {
-                Tex      = -1,
-                Rotation = Rnd(-0.1f, 0.1f),
-                AppearAt = FILL_WINDOW + HERO_DELAY,
-                PeelAt   = 0f,
-                PeelDir  = 1f,
-            });
-        }
-
-        // A rebuild mid-transition (window resized) must not replay every sound at once.
-        for (int i = 0; i < order.Count; i++)
-        {
-            var s = order[i];
-            s.Slapped = _timer >= s.AppearAt;
-            s.Peeled  = CurrentPhase == Phase.Clearing && _clearTimer >= s.PeelAt;
-            order[i] = s;
-        }
-
-        _stickers = order.ToArray();
-        _fillEnd  = _stickers.Length > 0 ? _stickers.Max(s => s.AppearAt) + POP_TIME : 0f;
-        _clearEnd = _stickers.Length > 0 ? _stickers.Max(s => s.PeelAt) + PEEL_TIME : 0f;
+        _cover = new StickerCover(gd, pixel, assetsRoot);
     }
 
     // ── Update ───────────────────────────────────────────────────────────────
     public void Update(float dt, bool loadComplete, bool enterPressed, int sw, int sh, bool startCountdown = false)
     {
-        EnsureStickers(sw, sh);
-
-        // A load hitch can give one huge dt: cap it so the animation is still seen.
-        float step = Math.Min(dt, 0.05f);
-        _timer       += step;
-        _pulse       += dt * 4f;
-        _sfxCooldown -= dt;
+        _cover.Update(dt, sw, sh);
+        _pulse += dt * 4f;
 
         switch (CurrentPhase)
         {
             case Phase.Loading:
             {
                 _uiAlpha = Math.Min(1f, _uiAlpha + dt * 6f);
-                SlapDueStickers();
-                if (_builtW > 0 && _timer >= _fillEnd) _covered = true;
+                if (_cover.Covered) _covered = true;
                 if (loadComplete && _covered)
                     CurrentPhase = Phase.Ready;
                 break;
@@ -313,7 +101,6 @@ public class LoadingScreen
             case Phase.Ready:
             {
                 _uiAlpha = Math.Min(1f, _uiAlpha + dt * 6f);
-                SlapDueStickers();
 
                 // In multiplayer: wait for both players ready AND server countdown signal
                 // In single player: wait for ENTER key
@@ -331,105 +118,34 @@ public class LoadingScreen
                     {
                         Console.WriteLine("[LoadingScreen] All conditions met! Starting clearing phase...");
                         CurrentPhase = Phase.Clearing;
-                        _clearTimer  = 0f;
+                        _cover.StartPeel();
                     }
                 }
                 else if (enterPressed)
                 {
                     CurrentPhase = Phase.Clearing;
-                    _clearTimer  = 0f;
+                    _cover.StartPeel();
                 }
                 break;
             }
 
             case Phase.Clearing:
             {
-                _clearTimer += step;
                 _uiAlpha = Math.Max(0f, _uiAlpha - dt * 8f);
-                for (int i = _stickers.Length - 1; i >= 0; i--)
-                {
-                    ref var s = ref _stickers[i];
-                    if (s.Peeled || _clearTimer < s.PeelAt) continue;
-                    s.Peeled = true;
-                    PlaySticker(peel: true);
-                }
-                if (_clearTimer >= _clearEnd)
+                if (_cover.Gone)
                     CurrentPhase = Phase.Done;
                 break;
             }
         }
     }
 
-    private void SlapDueStickers()
-    {
-        for (int i = 0; i < _stickers.Length; i++)
-        {
-            ref var s = ref _stickers[i];
-            if (s.Slapped || _timer < s.AppearAt) continue;
-            s.Slapped = true;
-            PlaySticker(peel: false, force: s.Tex == -1);
-        }
-    }
-
-    // ── Sounds ───────────────────────────────────────────────────────────────
-    private static string? _assetsRoot;
-    private static readonly Dictionary<string, SoundEffect?> _sfxCache = new();
-    private static readonly Random _sfxRng = new();
-    private static readonly string[] StickerSounds =
-        { "sticker1", "sticker2", "sticker3", "sticker4", "sticker5", "sticker6", "sticker7", "sticker8" };
-
-    private void PlaySticker(bool peel, bool force = false)
-    {
-        // Dozens of stickers land in under a second: cap the rate so it stays a crisp rattle.
-        if (_sfxCooldown > 0f && !force) return;
-        _sfxCooldown = peel ? SLAP_GAP * 1.4f : SLAP_GAP;
-
-        float volume = Math.Clamp(Game1.MasterVolume * UI.UiSfx.Volume * (peel ? 0.55f : 0.5f) * (force ? 1.5f : 1f), 0f, 1f);
-        if (volume <= 0.001f) return;
-        var names = StickerSounds;
-        var fx = LoadSound(names[_sfxRng.Next(names.Length)]);
-        try { fx?.Play(volume, (float)(_sfxRng.NextDouble() * 0.3 - 0.15), 0f); }
-        catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sound failed: {ex.Message}"); }
-    }
-
-    /// <summary>Plays one sticker sound (slap or peel) at UI volume; used by other screens (credits).</summary>
-    public static void PlayStickerSound(bool peel, string? assetsRoot)
-    {
-        _assetsRoot ??= assetsRoot;
-        float volume = Math.Clamp(Game1.MasterVolume * UI.UiSfx.Volume * 0.6f, 0f, 1f);
-        if (volume <= 0.001f) return;
-        var names = StickerSounds;
-        try { LoadSound(names[_sfxRng.Next(names.Length)])?.Play(volume, (float)(_sfxRng.NextDouble() * 0.3 - 0.15), 0f); }
-        catch (Exception ex) { Console.WriteLine($"[LoadingScreen] Sound failed: {ex.Message}"); }
-    }
-
-    private static SoundEffect? LoadSound(string name)
-    {
-        if (_sfxCache.TryGetValue(name, out var cached)) return cached;
-        SoundEffect? fx = null;
-        try
-        {
-            string? path = _assetsRoot != null ? Path.Combine(_assetsRoot, "sounds", "stickers", name + ".ogg") : null;
-            byte[]? bytes = path != null && File.Exists(path) ? File.ReadAllBytes(path) : ReadPackaged($"sounds/stickers/{name}.ogg");
-            if (bytes != null)
-                fx = OggLoader.Load(bytes);
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[LoadingScreen] Could not load '{name}.ogg': {ex.Message}");
-        }
-        _sfxCache[name] = fx; // cache failures too
-        return fx;
-    }
-
     // ── Draw ─────────────────────────────────────────────────────────────────
     public void Draw(SpriteBatch sb, int sw, int sh)
     {
         if (CurrentPhase == Phase.Done) return;
-        EnsureStickers(sw, sh);
 
         // Background: dark while covered, gone as soon as the peeling starts (the scene shows through).
-        float bgAlpha = CurrentPhase == Phase.Clearing ? Math.Max(0f, 1f - _clearTimer / 0.12f) : 1f;
+        float bgAlpha = CurrentPhase == Phase.Clearing ? Math.Max(0f, 1f - _cover.PeelTimer / 0.12f) : 1f;
         if (bgAlpha > 0f)
             sb.Draw(_pixel, new Rectangle(0, 0, sw, sh), new Color(14, 11, 24) * bgAlpha);
 
@@ -437,81 +153,13 @@ public class LoadingScreen
         var card = MeasureCard(sw, sh);
         float heroH = Math.Clamp(card.Y - sh * 0.12f, sh * 0.2f, sh * 0.42f);
         var heroPos = new Vector2(sw / 2f, card.Y / 2f + sh * 0.015f);
-
-        for (int i = 0; i < _stickers.Length; i++)
-        {
-            ref var s = ref _stickers[i];
-            float t = _timer - s.AppearAt;
-            if (t < 0f) continue;
-
-            // Slap: lands a bit big and squashes into place.
-            float k = Math.Clamp(t / POP_TIME, 0f, 1f);
-            float scale = 1f + 0.28f * (1f - k) * (1f - k);
-            float rot = s.Rotation;
-            float alpha = 1f;
-            var pos = s.Tex == -1 ? heroPos : s.Pos;
-
-            if (CurrentPhase == Phase.Clearing)
-            {
-                float p = Math.Clamp((_clearTimer - s.PeelAt) / PEEL_TIME, 0f, 1f);
-                if (p >= 1f) continue;
-                if (p > 0f)
-                {
-                    scale *= 1f + 0.22f * p;
-                    rot   += s.PeelDir * 0.55f * p;
-                    pos.Y -= sh * 0.05f * p;
-                    alpha  = 1f - p * p;
-                }
-            }
-
-            if (s.Tex == -1)
-            {
-                // Gentle idle motion while waiting, a bounce when ready.
-                if (CurrentPhase == Phase.Loading) rot += MathF.Sin(_timer * 2.6f) * 0.05f;
-                else if (CurrentPhase == Phase.Ready) scale *= 1f + 0.025f * MathF.Sin(_pulse);
-                DrawPolaroid(sb, pos, heroH * scale, rot, alpha);
-                continue;
-            }
-
-            if (_stickerTex.Count == 0)
-            {
-                // Fallback without assets: coloured tiles.
-                float sz = s.Height * 0.8f * scale;
-                var col = Color.Lerp(new Color(120, 90, 220), new Color(80, 170, 255), (s.Tex * 37 % 100) / 100f);
-                sb.Draw(_pixel, pos, null, col * alpha, rot, new Vector2(0.5f), new Vector2(sz), SpriteEffects.None, 0f);
-                continue;
-            }
-
-            var tex = _stickerTex[s.Tex % _stickerTex.Count];
-            float ts = s.Height * scale / tex.Height;
-            var origin = new Vector2(tex.Width / 2f, tex.Height / 2f);
-            // Soft drop shadow, then the sticker.
-            sb.Draw(tex, pos + new Vector2(sh * 0.004f, sh * 0.007f), null, Color.Black * (0.35f * alpha), rot, origin, ts, SpriteEffects.None, 0f);
-            sb.Draw(tex, pos, null, Color.White * alpha, rot, origin, ts, SpriteEffects.None, 0f);
-        }
+        // Gentle idle motion while loading, a bounce when ready.
+        float heroRot = CurrentPhase == Phase.Loading ? MathF.Sin(_cover.Time * 2.6f) * 0.05f : 0f;
+        float heroScale = CurrentPhase == Phase.Ready ? 1f + 0.025f * MathF.Sin(_pulse) : 1f;
+        _cover.Draw(sb, sw, sh, heroPos, heroH, heroRot, heroScale);
 
         if (_font != null && _uiAlpha > 0f)
             DrawCard(sb, sw, sh, card);
-    }
-
-    /// <summary>AnkushCat as a polaroid: shadow, white frame (wider at the bottom), photo.</summary>
-    private void DrawPolaroid(SpriteBatch sb, Vector2 center, float photoH, float rot, float alpha)
-    {
-        if (_catTex == null) return;
-        float photoW = photoH * _catTex.Width / _catTex.Height;
-        float border = photoH * 0.06f;
-        float frameW = photoW + border * 2f;
-        float frameH = photoH + border * 3.2f;
-        var unit = new Vector2(0.5f);
-        // The photo sits in the upper part of the frame.
-        var photoOff = new Vector2(0f, -(frameH - photoH) / 2f + border);
-        float c = MathF.Cos(rot), s = MathF.Sin(rot);
-        var photoCenter = center + new Vector2(photoOff.X * c - photoOff.Y * s, photoOff.X * s + photoOff.Y * c);
-
-        sb.Draw(_pixel, center + new Vector2(photoH * 0.02f, photoH * 0.035f), null, Color.Black * (0.45f * alpha), rot, unit, new Vector2(frameW, frameH), SpriteEffects.None, 0f);
-        sb.Draw(_pixel, center, null, new Color(250, 247, 240) * alpha, rot, unit, new Vector2(frameW, frameH), SpriteEffects.None, 0f);
-        sb.Draw(_catTex, photoCenter, null, Color.White * alpha, rot,
-            new Vector2(_catTex.Width / 2f, _catTex.Height / 2f), photoH / _catTex.Height, SpriteEffects.None, 0f);
     }
 
     // ── Info card (title, status, progress / players) ────────────────────────

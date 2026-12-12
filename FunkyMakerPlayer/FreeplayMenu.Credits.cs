@@ -69,7 +69,7 @@ public partial class FreeplayMenu
         }
         IReadOnlyDictionary<string, Texture2D>? stickers = null;
         if (_graphicsDevice != null)
-            stickers = LoadingScreen.GetStickers(_graphicsDevice, _creditsAssetsRoot);
+            stickers = StickerCover.GetStickers(_graphicsDevice, _creditsAssetsRoot);
 
         // Background + two big faint stickers in the corners.
         DrawRect(sb, 0, 0, sw, sh, new Color(12, 10, 22) * alpha);
@@ -116,7 +116,7 @@ public partial class FreeplayMenu
             if (at >= 0f && _creditsSlapsPlayed <= i && alpha > 0.5f)
             {
                 _creditsSlapsPlayed = i + 1;
-                LoadingScreen.PlayStickerSound(false, _creditsAssetsRoot);
+                StickerCover.PlaySound(_creditsAssetsRoot);
             }
             if (at >= 0f && stickers != null)
             {

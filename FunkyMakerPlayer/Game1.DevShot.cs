@@ -13,7 +13,7 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_WINDOW=1200x540</c>: window size at startup (e.g. a 2400×1080 phone at half size).</item>
 /// <item><c>FMP_TOUCH_SIM=1.5</c>: pretend to be a touch device with that <see cref="UI.UiScale.Touch"/>
 /// factor (menus get bigger exactly as on a phone; <see cref="UI.PointerInput.IsTouch"/> is true).</item>
-/// <item><c>FMP_OPEN=settings[:tab] | arrows[:xml|fmm] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause</c>:
+/// <item><c>FMP_OPEN=settings[:tab] | arrows[:xml|fmm] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause | stickers</c>:
 /// screen to open after start (<c>level</c> / <c>pause</c> load <c>FMP_LEVEL</c>; <c>pause</c> pauses 6 s in).</item>
 /// <item><c>FMP_OPEN=arrowcam[:area[:seconds]]</c>: the Arrow Camera Editor on <c>FMP_LEVEL</c>, optionally with
 /// that area (1-based) selected and the playhead at that time.</item>
@@ -151,6 +151,9 @@ public partial class Game1
                     _fontMenu.Open(GraphicsDevice);
                     if (parts.Length > 1) _fontMenu.DevOpen(parts[1]);
                 }
+                break;
+            case "stickers": // the end-of-song sticker transition (back to Freeplay)
+                GoToFreeplayAfterResults();
                 break;
             default:
                 _freeplay.DevOpen(parts[0].ToLowerInvariant());
