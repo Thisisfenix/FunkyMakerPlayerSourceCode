@@ -1552,32 +1552,7 @@ public partial class Game1 : Game
                         ReturnFromPlaytest();
                         break;
                     }
-                    _musicInst?.Stop();
-                    _started = false;
-                    _paused = false;
-                    _gameplayPresenceStartUtc = null;
-                    _inPauseMenu = false;
-                    _pauseMenu.Selection = 0;
-                    _level = null;
-                    _songTransition = null;
-                    _songEndDelay = 0f;
-
-                    if (_isMultiplayerMatch)
-                    {
-                        QuitRoomMatch();
-                        ResetMultiplayerMatchState();
-                        _inMultiplayer = true;
-                        _multiplayerMenu?.ResetAfterMatch();
-                        _multiplayerMenu?.ResetInputCooldown();
-                    }
-                    else
-                    {
-                        _inFreeplay = true;
-                        _freeplay?.Refresh();
-                        _freeplay?.ResetInputCooldown();
-                    }
-                    ResetWindowTitle();
-                    RefreshActiveDiscordPresence(immediate: true);
+                    ExitToMenuWithStickers();
                     break;
             }
 
@@ -2271,6 +2246,9 @@ public partial class Game1 : Game
             // Enter, or (fork) a click / tap anywhere: phones had to find the on-screen A button.
             bool enterPressed = (kb.IsKeyDown(Keys.Enter) && !_prevKb.IsKeyDown(Keys.Enter)) ||
                                 (!suppressUserInput && ms.LeftButton == ButtonState.Pressed && prevMs.LeftButton == ButtonState.Released);
+#if !ANDROID
+            enterPressed |= _devPauseAt > 0f; // FMP_OPEN=pause / exit: start the song by itself (dev harness)
+#endif
             bool cancelLoadingPressed = _isMultiplayerMatch && _loadState == LoadState.Done &&
                 (kb.IsKeyDown(Keys.Escape) && !_prevKb.IsKeyDown(Keys.Escape));
 #if ANDROID
@@ -3504,6 +3482,33 @@ public partial class Game1 : Game
 
 
     /// <summary>(fork) Text overlays used PointClamp for crisp 1:1 text; once scaled, linear looks better.</summary>
+    /// <summary>
+    /// Pause → Exit to Menu (not a playtest). Like FNF: stickers cover the (frozen) song first; the
+    /// switch to Freeplay / the online menu happens behind them when the screen is full (song
+    /// transition update in UpdateInternal), then they peel off.
+    /// </summary>
+    private void ExitToMenuWithStickers()
+    {
+        _musicInst?.Stop();
+        _started = false;
+        _paused = false;
+        _gameplayPresenceStartUtc = null;
+        _inPauseMenu = false;
+        if (_pauseMenu != null) _pauseMenu.Selection = 0;
+        _songEndDelay = 0f;
+
+        bool toFreeplay = !_isMultiplayerMatch;
+        if (_isMultiplayerMatch)
+        {
+            QuitRoomMatch();
+            ResetMultiplayerMatchState();
+        }
+        _freeplay?.ResetInputCooldown();
+        _songTransition = new SongTransition(_catTex, _pixel!);
+        _songTransition.Start(_rtWidth, _rtHeight);
+        _transitionToFreeplay = toFreeplay;
+    }
+
     private SamplerState RtTextSampler => Math.Abs(_rtScale - 1f) < 0.01f ? SamplerState.PointClamp : SamplerState.LinearClamp;
 
     // Integer nearest-neighbour upscale of _renderTarget used by PresentRenderTarget (fork)

@@ -13,7 +13,7 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_WINDOW=1200x540</c>: window size at startup (e.g. a 2400×1080 phone at half size).</item>
 /// <item><c>FMP_TOUCH_SIM=1.5</c>: pretend to be a touch device with that <see cref="UI.UiScale.Touch"/>
 /// factor (menus get bigger exactly as on a phone; <see cref="UI.PointerInput.IsTouch"/> is true).</item>
-/// <item><c>FMP_OPEN=settings[:tab] | arrows[:xml|fmm] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause | stickers</c>:
+/// <item><c>FMP_OPEN=settings[:tab] | arrows[:xml|fmm] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause | exit | stickers</c>:
 /// screen to open after start (<c>level</c> / <c>pause</c> load <c>FMP_LEVEL</c>; <c>pause</c> pauses 6 s in).</item>
 /// <item><c>FMP_OPEN=arrowcam[:area[:seconds]]</c>: the Arrow Camera Editor on <c>FMP_LEVEL</c>, optionally with
 /// that area (1-based) selected and the playhead at that time.</item>
@@ -49,6 +49,7 @@ public partial class Game1
 
     private Point? _devForcedWindow;
     private float _devPauseAt = -1f;
+    private bool _devExitOnPause;
     private string? _devOnlineSub;
 
     /// <summary>Every update: opens the requested screen once.</summary>
@@ -68,6 +69,7 @@ public partial class Game1
             _devPauseAt = -1f;
             _inPauseMenu = true;
             PauseSong();
+            if (_devExitOnPause) ExitToMenuWithStickers(); // FMP_OPEN=exit: pause → Exit to Menu
         }
         if (_devOnlineSub != null && _inMultiplayer && _multiplayerMenu != null && _devTime >= 2.5f)
         {
@@ -81,11 +83,13 @@ public partial class Game1
         {
             case "level":
             case "pause":
+            case "exit":
                 if (Environment.GetEnvironmentVariable("FMP_LEVEL") is { } lvl && File.Exists(lvl))
                 {
                     _inFreeplay = false;
                     StartLoadingLevel(lvl);
-                    _devPauseAt = parts[0] == "pause" ? _devTime + 6f : -1f;
+                    _devPauseAt = parts[0] is "pause" or "exit" ? _devTime + 6f : -1f;
+                    _devExitOnPause = parts[0] == "exit";
                 }
                 break;
             case "arrowcam":

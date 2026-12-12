@@ -1409,11 +1409,14 @@ Editor stage preview); `Game1` delegates to it.
   changes > 5 %, without replaying passed sounds; `GetStickers` / `GetCatTexture` / `PlaySound` are
   the shared, load-once assets, also used by the credits). The loading-screen SpriteBatch uses `LinearClamp`.
 - **End-of-song transition** (`SongTransition`, 2026-12-11): the same `StickerCover` (it replaced the
-  old AnkushCat grid). Used after the solo results screen (Continue), game over → menu and the end of an
-  online match. `Filling` (stickers land over the song / results) → `Full` (Game1 swaps to the menu
+  old AnkushCat grid). Used after the solo results screen (Continue), game over → menu, the end of an
+  online match and **pause → Exit to Menu** (`Game1.ExitToMenuWithStickers`, like FNF: the song is
+  stopped and frozen under the stickers; an online match is quit at once, the menu swap waits for the
+  full cover; playtests still return straight to the editor). `Filling` (stickers land over the song / results) → `Full` (Game1 swaps to the menu
   behind, unseen; a dark fill hides the small gaps; 0.35 s hold) → `Clearing` (peel, revealing the
   menu) → `Done`. Same public API as before, so the Game1 call sites didn't change. Dev harness:
-  `FMP_OPEN=stickers` starts it.
+  `FMP_OPEN=stickers` starts it; `FMP_OPEN=exit` loads `FMP_LEVEL`, starts it
+  by itself, pauses 6 s in and picks Exit to Menu (`pause` / `exit` also auto-press Enter on the loading screen).
   `FinalizeLoadedLevelForGameplay` reuses the existing `LoadingScreen` and only sets `LevelName` (it used to create
   a second one, which replayed the whole sticker transition).
   **Sticker art must be the downscaled copies**: the sources in `Assets/images/Stickers/` are
@@ -3836,7 +3839,7 @@ After any change:
 them): `FMP_WINDOW=1200x540` (window size; 1200x540 = a 2400x1080 phone at half size),
 `FMP_TOUCH_SIM=1.5` (act as a touch screen with that `UiScale.Touch`; `PointerInput.IsTouch` is
 true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:screen] | modsfolder |
-folderaccess | notice | level | pause | stickers | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+folderaccess | notice | level | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
 `create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,
