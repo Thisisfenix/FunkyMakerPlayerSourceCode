@@ -379,7 +379,7 @@ public class EventProcessor
     {
         public float From { get; set; }
         public float To { get; set; }
-        public float Elapsed { get; set; }
+        public float StartTime { get; set; }  // song time the fade started at (seconds mode)
         public float Duration { get; set; }
         public bool UseBeatTime { get; set; }
         public float StartBeat { get; set; }
@@ -799,6 +799,15 @@ public class EventProcessor
             _nextEventIndex++;
         }
 
+        StepState(songTime, dt);
+    }
+
+    /// <summary>
+    /// Advances what runs over time (camera, opacity / transform tweens, flashes, GUI fades) to
+    /// <paramref name="songTime"/>, <paramref name="dt"/> seconds after the last step. Fires no event.
+    /// </summary>
+    private void StepState(float songTime, float dt)
+    {
         if (_hasCameraEvents)
         {
             Camera.Update(dt, _currentBeat);
@@ -841,12 +850,12 @@ public class EventProcessor
             }
             else
             {
-                tween.Elapsed += dt;
-                elapsed = tween.Elapsed;
+                // On the song clock (like transform tweens), so a seek lands mid-fade correctly
+                elapsed = songTime - tween.StartTime;
                 duration = tween.Duration;
             }
-            
-            float t = Math.Min(elapsed / duration, 1f);
+
+            float t = Math.Clamp(elapsed / duration, 0f, 1f);
             _objOpacity[i] = MathHelper.Lerp(tween.From, tween.To, t);
             if (_objAnimators[i] != null)
                 _objAnimators[i]!.Opacity = _objOpacity[i];
@@ -977,14 +986,26 @@ public class EventProcessor
         var objs = _level.Scene.Objects;
         for (int i = 0; i < objs.Count && i < _objAnimators.Length; i++)
         {
+            // An ObjectSpriteSet before the seek point swapped this animator: give the initial sprite back
+            if (_objAnimators[i] is { } swapped && swapped.SpriteName != objs[i].Spr)
+                SetObjectSprite(i, objs[i].Spr);
             var anim = _objAnimators[i];
             if (anim == null) continue;
             anim.Visible  = objs[i].Visible;
             // Use initial opacity from scene.json, default to 1.0 if not specified
             float initialOpacity = objs[i].Opacity ?? 1f;
             anim.Opacity  = initialOpacity;
-            anim.TintColor = Microsoft.Xna.Framework.Color.White;
+            // The scene colour, like at load (ObjectBlendColor changes only the animator)
+            anim.TintColor = objs[i].Color is { } c ? new Color((byte)c.R, (byte)c.G, (byte)c.B) : Color.White;
+            anim.IsCharacter = objs[i].StrumLine >= 0f; // ObjectChartChange may have changed it
+            // Back to the animation the object starts the song with (it is fast-forwarded below)
+            anim.HoldUntil = -1f;
+            anim.SetAnimation(Math.Clamp((int)(objs[i].Anim ?? 0f), 0, Math.Max(0, anim.AnimCount - 1)));
         }
+
+        // Song time each object's current animation started at: 0 for the initial one, then the
+        // time of the last event that set it (ObjectAnimationSet, ObjectSpriteSet)
+        _seekAnimStart = new float[_objAnimators.Length];
 
         // Reset opacity tweens to initial scene values
         for (int i = 0; i < _opacityTween.Length; i++)
@@ -992,7 +1013,7 @@ public class EventProcessor
             float initialOpacity = i < objs.Count ? (objs[i].Opacity ?? 1f) : 1f;
             _opacityTween[i].From = initialOpacity;
             _opacityTween[i].To = initialOpacity;
-            _opacityTween[i].Elapsed = 0f;
+            _opacityTween[i].StartTime = 0f;
             _opacityTween[i].Duration = 0f;
             _opacityTween[i].UseBeatTime = false;
         }
@@ -1015,27 +1036,53 @@ public class EventProcessor
 
         _nextEventIndex = 0;
         var events = _level.Events.Events;
-        
-        // Execute all events up to targetTime to ensure correct state
+        float bpm = _level.Data?.EffectiveBpm ?? 0f;
+        float stepped = 0f;
+
+        // Execute all events up to targetTime to ensure correct state. Each one fires at its own time
+        // (tweens, fades and camera moves start when they did) and what runs over time is advanced
+        // between events, so a later event starts from the right values, as in normal playback.
         while (_nextEventIndex < events.Count &&
                events[_nextEventIndex].Time <= targetTime)
         {
             var ev = events[_nextEventIndex];
-            
+
             // Skip pure visual effects during seek (flashes, shakes)
             // but process ALL state-changing events
             bool hasVisualOnly = ev.Actions.All(a =>
                 a.Type == "ScreenFlash" || a.Type == "CameraShake");
-            
+
             if (!hasVisualOnly)
             {
+                float t = Math.Max(stepped, ev.Time);
+                SetSeekClock(t, bpm);
+                StepState(t, t - stepped);
+                stepped = t;
                 // Execute the event normally (will apply all state changes)
                 FireEvent(ev);
             }
-            
+
             _nextEventIndex++;
         }
+        SetSeekClock(targetTime, bpm);
+        StepState(targetTime, Math.Max(0f, targetTime - stepped));
+        ActiveFlashes.Clear();
+
+        // Animations play on from where they would be at targetTime, not from frame 0: a cutscene
+        // that ended before targetTime stays on its last frame instead of playing again.
+        for (int i = 0; i < _objAnimators.Length; i++)
+            _objAnimators[i]?.FastForward(Math.Max(0f, targetTime - _seekAnimStart[i]));
+        _seekAnimStart = null;
     }
+
+    private void SetSeekClock(float songTime, float bpm)
+    {
+        _currentSongTime = songTime;
+        _currentBeat = bpm > 0f ? songTime * bpm / 60f : 0f;
+    }
+
+    /// <summary>During <see cref="SeekTo"/>: song time each object's current animation started at.</summary>
+    private float[]? _seekAnimStart;
 
     private void FireEvent(FnmmEvent ev)
     {
@@ -1160,6 +1207,7 @@ public class EventProcessor
                         // moment leave it alone, later notes interrupt it (BlocksNoteAt).
                         _objAnimators[objIdx]?.SetAnimation(anim, setByEvent: setByEvent,
                             eventTime: _actionPackNoteTime ?? eventTime);
+                        if (_seekAnimStart != null && objIdx < _seekAnimStart.Length) _seekAnimStart[objIdx] = _currentSongTime;
                     }
                     break;
 
@@ -1205,7 +1253,7 @@ public class EventProcessor
                             var tween = _opacityTween[objIdx];
                             tween.From = _objOpacity[objIdx];
                             tween.To = targetOpacity;
-                            tween.Elapsed = 0f;
+                            tween.StartTime = _currentSongTime; // the event time while seeking
                             tween.Duration = duration;
                             tween.UseBeatTime = !isSeconds;
                             tween.StartBeat = _currentBeat;
@@ -1220,79 +1268,8 @@ public class EventProcessor
                 case "ObjectSpriteSet":
                     if (ValidObj(objIdx) && action.Props.Sprite != null)
                     {
-                        string newSpr = action.Props.Sprite;
-                        // Update scene object's current sprite name
-                        if (objIdx < objs.Count) objs[objIdx]!.Spr = newSpr;
-
-                        // Swap animator to use the new sprite's textures
-                        if (_level.Sprites.TryGetValue(newSpr, out var sprData) &&
-                            _texCache.TryGetValue(newSpr, out var textures))
-                        {
-                            // Preserve position/scale/color/opacity/fixed state from the old animator
-                            // Use GetPosition()/GetScale() to respect transform arrays when old animator is absent
-                            var oldAnim  = _objAnimators[objIdx];
-                            var objPos   = objIdx < objs.Count ? objs[objIdx]!.GetPosition() : new Vec2 { X = 0, Y = 0 };
-                            var objScale = objIdx < objs.Count ? objs[objIdx]!.GetScale() : new Vec2 { X = 1, Y = 1 };
-                            bool vis     = objIdx < objs.Count ? objs[objIdx]!.Visible : true;
-                            Color tint   = oldAnim?.TintColor ?? Color.White;
-                            float opacity = oldAnim?.Opacity ?? 1.0f;
-                            bool isChar  = objIdx < objs.Count && objs[objIdx]!.StrumLine >= 0f;
-                            bool isFixed = oldAnim?.IsFixed ?? (objIdx < objs.Count && objs[objIdx]!.Fixed);
-                            int renderW  = oldAnim?.RenderWidth ?? 1280;
-                            int renderH  = oldAnim?.RenderHeight ?? 720;
-
-                            Vector2 pos;
-                            if (oldAnim != null)
-                            {
-                                pos = oldAnim.Position;
-                            }
-                            else if (isFixed && objIdx < objs.Count && objs[objIdx]!.Transform is { Count: > 0 } &&
-                                     objPos.X >= 0f && objPos.X <= 1f && objPos.Y >= 0f && objPos.Y <= 1f)
-                            {
-                                pos = new Vector2(objPos.X * renderW, objPos.Y * renderH);
-                            }
-                            else
-                            {
-                                pos = new Vector2(objPos.X, objPos.Y);
-                            }
-
-                            var scale = oldAnim?.Scale ?? new Vector2(objScale.X, objScale.Y);
-
-                            // Preserve event control state and animation info: levels do "alts" by
-                            // swapping sprites mid-song (e.g. HEART mark ↔ markalt), so the current
-                            // pose/hold must carry over to the new sprite.
-                            bool wasSetByEvent = oldAnim?.IsSetByEvent ?? false;
-                            float eventLockTime = oldAnim?.EventTime ?? -1f;
-                            int currentAnim = oldAnim?.CurrentAnimIndex ?? 0;
-                            float holdUntil = oldAnim?.HoldUntil ?? -1f;
-
-                            var newAnimator = new SpriteAnimator(
-                                newSpr, sprData.Def, textures, pos, scale)
-                            {
-                                Bpm             = _level.Data!.EffectiveBpm,
-                                Visible         = vis,
-                                TintColor       = tint,
-                                Opacity         = opacity,
-                                IsCharacter     = isChar,
-                                IsBG            = sprData.Def.Type == 2.0f,
-                                LevelVersion    = _level.Data.Version,
-                                IsFixed         = isFixed,
-                                FixedPixelScale = oldAnim?.FixedPixelScale ?? 0f,
-                                RenderWidth     = renderW,
-                                RenderHeight    = renderH,
-                            };
-                            _objAnimators[objIdx] = newAnimator;
-
-                            // Restore animation state on the new sprite
-                            if (newAnimator.AnimCount > 0)
-                            {
-                                int safeAnim = Math.Clamp(currentAnim, 0, newAnimator.AnimCount - 1);
-                                newAnimator.SetAnimation(safeAnim, setByEvent: wasSetByEvent, eventTime: eventLockTime);
-                                newAnimator.HoldUntil = holdUntil;
-
-                                if (!Quiet) Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → preserved anim={safeAnim} IsSetByEvent={wasSetByEvent} IsFixed={isFixed}");
-                            }
-                        }
+                        SetObjectSprite(objIdx, action.Props.Sprite);
+                        if (_seekAnimStart != null && objIdx < _seekAnimStart.Length) _seekAnimStart[objIdx] = _currentSongTime;
                     }
                     break;
 
@@ -1964,6 +1941,87 @@ public class EventProcessor
             var fakeEvent = new FnmmEvent { Time = _currentSongTime };
             fakeEvent.Actions.Add(action);
             FireEvent(fakeEvent);
+        }
+    }
+
+    /// <summary>
+    /// ObjectSpriteSet: the object now draws <paramref name="newSpr"/>. Its animator is replaced, keeping
+    /// position, scale, tint, opacity and the current animation (levels do "alts" by swapping sprites).
+    /// </summary>
+    private void SetObjectSprite(int objIdx, string newSpr)
+    {
+        var objs = _level.Scene.Objects;
+        // Update scene object's current sprite name
+        if (objIdx < objs.Count) objs[objIdx]!.Spr = newSpr;
+
+        // Swap animator to use the new sprite's textures
+        if (_level.Sprites.TryGetValue(newSpr, out var sprData) &&
+            _texCache.TryGetValue(newSpr, out var textures))
+        {
+            // Preserve position/scale/color/opacity/fixed state from the old animator
+            // Use GetPosition()/GetScale() to respect transform arrays when old animator is absent
+            var oldAnim  = _objAnimators[objIdx];
+            var objPos   = objIdx < objs.Count ? objs[objIdx]!.GetPosition() : new Vec2 { X = 0, Y = 0 };
+            var objScale = objIdx < objs.Count ? objs[objIdx]!.GetScale() : new Vec2 { X = 1, Y = 1 };
+            bool vis     = objIdx < objs.Count ? objs[objIdx]!.Visible : true;
+            Color tint   = oldAnim?.TintColor ?? Color.White;
+            float opacity = oldAnim?.Opacity ?? 1.0f;
+            bool isChar  = objIdx < objs.Count && objs[objIdx]!.StrumLine >= 0f;
+            bool isFixed = oldAnim?.IsFixed ?? (objIdx < objs.Count && objs[objIdx]!.Fixed);
+            int renderW  = oldAnim?.RenderWidth ?? 1280;
+            int renderH  = oldAnim?.RenderHeight ?? 720;
+
+            Vector2 pos;
+            if (oldAnim != null)
+            {
+                pos = oldAnim.Position;
+            }
+            else if (isFixed && objIdx < objs.Count && objs[objIdx]!.Transform is { Count: > 0 } &&
+                     objPos.X >= 0f && objPos.X <= 1f && objPos.Y >= 0f && objPos.Y <= 1f)
+            {
+                pos = new Vector2(objPos.X * renderW, objPos.Y * renderH);
+            }
+            else
+            {
+                pos = new Vector2(objPos.X, objPos.Y);
+            }
+
+            var scale = oldAnim?.Scale ?? new Vector2(objScale.X, objScale.Y);
+
+            // Preserve event control state and animation info: levels do "alts" by
+            // swapping sprites mid-song (e.g. HEART mark ↔ markalt), so the current
+            // pose/hold must carry over to the new sprite.
+            bool wasSetByEvent = oldAnim?.IsSetByEvent ?? false;
+            float eventLockTime = oldAnim?.EventTime ?? -1f;
+            int currentAnim = oldAnim?.CurrentAnimIndex ?? 0;
+            float holdUntil = oldAnim?.HoldUntil ?? -1f;
+
+            var newAnimator = new SpriteAnimator(
+                newSpr, sprData.Def, textures, pos, scale)
+            {
+                Bpm             = _level.Data!.EffectiveBpm,
+                Visible         = vis,
+                TintColor       = tint,
+                Opacity         = opacity,
+                IsCharacter     = isChar,
+                IsBG            = sprData.Def.Type == 2.0f,
+                LevelVersion    = _level.Data.Version,
+                IsFixed         = isFixed,
+                FixedPixelScale = oldAnim?.FixedPixelScale ?? 0f,
+                RenderWidth     = renderW,
+                RenderHeight    = renderH,
+            };
+            _objAnimators[objIdx] = newAnimator;
+
+            // Restore animation state on the new sprite
+            if (newAnimator.AnimCount > 0)
+            {
+                int safeAnim = Math.Clamp(currentAnim, 0, newAnimator.AnimCount - 1);
+                newAnimator.SetAnimation(safeAnim, setByEvent: wasSetByEvent, eventTime: eventLockTime);
+                newAnimator.HoldUntil = holdUntil;
+
+                if (!Quiet) Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → preserved anim={safeAnim} IsSetByEvent={wasSetByEvent} IsFixed={isFixed}");
+            }
         }
     }
 

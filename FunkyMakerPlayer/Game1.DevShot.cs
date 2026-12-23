@@ -22,8 +22,10 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
 /// <item><c>FMP_SHOT_AT=2,4.1,6</c> (with <c>FMP_SHOT</c>): instead of the delay, one shot each time the song
-/// reaches those seconds, saved as <c>path_2.png</c>, <c>path_4.1.png</c>…; quits after the last. The game
-/// does not auto-pause without window focus then.</item>
+/// reaches those seconds (in that order), saved as <c>path_2.png</c>, <c>path_4.1.png</c>…; quits after the last.
+/// The game does not auto-pause without window focus then.</item>
+/// <item><c>FMP_SEEK=1&gt;230,231&gt;221</c>: a timeskip to the second after <c>&gt;</c> when the song reaches the
+/// one before it, in that order (tests seeking forward and back; use with <c>FMP_OPEN=play</c>).</item>
 /// </list>
 /// </summary>
 public partial class Game1
@@ -182,16 +184,41 @@ public partial class Game1
     private float[]? _devShotAt;
     private int _devShotAtNext;
 
+    private (float at, float to)[]? _devSeeks;
+    private float _devShotPrevTime = float.NegativeInfinity; // song time of the last check (FMP_SHOT_AT)
+    private int _devSeekNext;
+
+    /// <summary>FMP_SEEK: the next timeskip once the song reaches its time.</summary>
+    private void DevSeek()
+    {
+        if (Environment.GetEnvironmentVariable("FMP_SEEK") is not { } spec || !_started || _level == null) return;
+        _devSeeks ??= spec.Split(',').Select(p => p.Split('>')).Where(p => p.Length == 2 &&
+                float.TryParse(p[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _) &&
+                float.TryParse(p[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+            .Select(p => (float.Parse(p[0], System.Globalization.CultureInfo.InvariantCulture),
+                          float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+        if (_devSeekNext >= _devSeeks.Length || _songTime < _devSeeks[_devSeekNext].at) return;
+        var (at, to) = _devSeeks[_devSeekNext++];
+        Console.WriteLine($"[DevSeek] {_songTime:F2} -> {to:F2}");
+        SeekSong(to);
+        _devShotPrevTime = _songTime; // a shot time the jump went past is only taken once playback reaches it
+    }
+
     /// <summary>After each Draw: saves the screenshot and quits once the delay has passed.</summary>
     private void DevShotAfterDraw()
     {
+        DevSeek();
         if (DevShotPath == null || _devShotDone) return;
         if (Environment.GetEnvironmentVariable("FMP_SHOT_AT") is { } at)
         {
             _devShotAt ??= at.Split(',').Select(v => float.TryParse(v, System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : float.NaN)
-                .Where(f => !float.IsNaN(f)).OrderBy(f => f).ToArray();
-            if (_devShotAtNext >= _devShotAt.Length || !_started || _level == null || _songTime < _devShotAt[_devShotAtNext]) return;
+                .Where(f => !float.IsNaN(f)).ToArray();
+            // Taken when playback reaches the time, not when a timeskip lands past it
+            float prev = _devShotPrevTime;
+            _devShotPrevTime = _songTime;
+            if (_devShotAtNext >= _devShotAt.Length || !_started || _level == null ||
+                _songTime < _devShotAt[_devShotAtNext] || prev >= _devShotAt[_devShotAtNext]) return;
             string t = _devShotAt[_devShotAtNext++].ToString(System.Globalization.CultureInfo.InvariantCulture);
             string full = Path.GetFullPath(DevShotPath);
             DevSaveShot(Path.Combine(Path.GetDirectoryName(full)!, $"{Path.GetFileNameWithoutExtension(full)}_{t}.png"));

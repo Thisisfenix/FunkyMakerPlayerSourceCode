@@ -1942,7 +1942,7 @@ namespace FunkyMakerPlayer.Editors.Chart
             ResetPreviewAnimatorsToIdle();
             _previewCameraManager?.Reset();
             _previewEvents.SeekTo(clamped);
-            _previewEvents.Update(clamped, 5.0f);
+            _previewEvents.Update(clamped, 0f); // SeekTo already left tweens and camera moves where they are at this time
 
             // Restore note-driven poses near targetSec so scrubbed stops show characters singing!
             int slCount = Math.Min(_level.Data.Strumlines.Count, MAX_STRUMLINES);

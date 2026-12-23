@@ -477,6 +477,28 @@ public class SpriteAnimator
         }
     }
 
+    /// <summary>
+    /// Plays the current animation forward by <paramref name="seconds"/> at once, as if that much time had
+    /// passed (no hold note). Seeking uses it so an animation set before the new position is where it would
+    /// be, not back on frame 0: a finished cutscene stays on its last frame, a loop keeps its phase.
+    /// Characters go in small steps until nothing more can change (sing timers, return to idle).
+    /// </summary>
+    public void FastForward(float seconds)
+    {
+        if (_def.Data.Count == 0) return;
+        HoldUntil = -1f;
+        _wasHolding = false;
+        int guard = 0;
+        while (seconds > 1e-5f)
+        {
+            var anim = _def.Data[_currentAnim];
+            bool settled = !IsCharacter || (!_setByEvent && (_currentAnim == IdleAnim || (!_playing && !anim.Loop)));
+            float step = settled || ++guard > 4000 ? seconds : Math.Min(seconds, 1f / 30f);
+            Update(step);
+            seconds -= step;
+        }
+    }
+
     public void Draw(SpriteBatch sb)
     {
         if (!Visible || _def.Data.Count == 0) return;

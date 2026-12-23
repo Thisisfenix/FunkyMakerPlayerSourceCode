@@ -1705,8 +1705,15 @@ cache)`. It:
 - initializes per-object opacity from `scene.json`.
 - converts event times to seconds (mutating `level.Events.Events`).
 - sorts events and processes them in order as song time advances.
-- on seek, re-fires state-changing events up to the target time; pure
-  `ScreenFlash`/`CameraShake` visuals are skipped during seek.
+- on seek (`SeekTo`: timeskip, Chart Editor and Arrow Camera Editor previews), resets objects (sprite,
+  visibility, opacity, scene colour, initial animation) and re-fires state-changing events up to the
+  target time; pure `ScreenFlash`/`CameraShake` visuals are skipped during seek. Each event fires at its
+  own time (`_currentSongTime` / `_currentBeat` = the event's), and `StepState` advances the camera,
+  opacity / transform tweens and GUI fades between events and up to the target, so a transition that
+  started before the target is where it would be, not restarted. Animations are fast-forwarded
+  (`SpriteAnimator.FastForward`) by the time since the event that set them (0 = song start), so a
+  finished non-looping cutscene stays on its last frame (fixed 2026-12-22: Rent due's cutscene at 217 s
+  played again after every seek). Opacity fades in seconds run on the song clock (`StartTime`).
 - tracks unknown event types in `_unknownTypes` and logs them once.
 
 Action packs can be fired from note props. `PlayerHealth` supports operations
@@ -4270,8 +4277,10 @@ in it; `arrows:skin=<name>[+edit][+props][+nearest][+name=<new>][+save][+delete]
 installed skin and runs those steps in order: **`save` / `deleteyes` change the real notestyles folder**, so use copies),
 `FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
 (save the window as a PNG after that many seconds and quit), or `FMP_SHOT_AT=2,4.1,6` with `FMP_SHOT`
-(one shot each time the song reaches those seconds, `out_2.png`…, then quit; the game does not
-auto-pause without focus then, so it works when launched from a terminal; use with `FMP_OPEN=play`). Example (Git Bash, from
+(one shot each time playback reaches those seconds, in that order, `out_2.png`…, then quit; the game does not
+auto-pause without focus then, so it works when launched from a terminal; use with `FMP_OPEN=play`),
+`FMP_SEEK=1>230,231>221` (a timeskip to the second after `>` when the song reaches the one before it; with
+`FMP_SHOT_AT`, a time a jump goes past is only shot once playback reaches it). Example (Git Bash, from
 `FunkyMakerPlayer/bin/Debug/net10.0`):
 `FMP_WINDOW=1200x540 FMP_TOUCH_SIM=1.5 FMP_OPEN=settings:2 FMP_SHOT=shot.png ./FunkyMakerPlayer.exe`.
 Use it to check any menu change at phone proportions (and at 1280x720 without `FMP_TOUCH_SIM`).

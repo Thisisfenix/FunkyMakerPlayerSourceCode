@@ -136,7 +136,7 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
 
                 float t0 = Math.Max(0f, t - PREROLL);
                 _previewEvents!.SeekTo(t0);
-                _previewEvents.Update(t0, 5f);
+                _previewEvents.Update(t0, 0f); // SeekTo already left tweens and camera moves where they are at t0
                 StepPreview(t0, t);
             }
             foreach (var anim in _animators)
@@ -166,6 +166,9 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
                 if (cur <= prev) cur = Math.Min(to, prev + 1e-4f);
                 ni = FireNotes(ni, prev, cur);
                 _previewEvents!.Update(cur, cur - prev);
+                // Animations advance with the preview too, so they are where they would be at `to`
+                foreach (var anim in _animators)
+                    anim?.Update(cur - prev, cur);
                 prev = cur;
             }
         }
