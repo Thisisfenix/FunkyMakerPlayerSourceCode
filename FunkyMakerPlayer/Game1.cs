@@ -2148,11 +2148,13 @@ public partial class Game1 : Game
                 _levelSelector?.RefreshLevels();
             }
 
-            if (_multiplayerMenu.GameplaySettingsRequested)
+            if (_multiplayerMenu.SettingsRequest is bool onlineSettings)
             {
-                _multiplayerMenu.ConsumeGameplaySettingsRequest();
-                if (_settingsManager != null)
-                    _settingsManager.IsActive = true;
+                // From the online menu's sidebar: ONLINE SETTINGS or GAME SETTINGS (same screen, two modes)
+                int tab = _multiplayerMenu.SettingsRequestTab;
+                _multiplayerMenu.ConsumeSettingsRequest();
+                _settingsManager?.Open(onlineSettings);
+                if (tab > 0) _settingsManager?.SetTab(tab);
             }
             
             // Check if returning to freeplay

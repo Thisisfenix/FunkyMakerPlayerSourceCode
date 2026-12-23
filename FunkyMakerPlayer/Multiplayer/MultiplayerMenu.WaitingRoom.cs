@@ -354,9 +354,6 @@ namespace FunkyMakerPlayer.Multiplayer
             string privacy = st.HasPassword ? "Password" : "Open";
             string subtitle = $"ID {st.RoomId}   •   {RoomClient.ModeName(st.Settings.Mode)}   •   {RoomClient.SelectionName(st.Settings.SongSelection)}   •   {st.Members.Count}/{st.Settings.MaxPlayers} players   •   {privacy}";
             int headerBottom = DrawScreenHeader(sb, font, pixel, sw, uiScale, st.Name.ToUpperInvariant(), subtitle, ModeColor(st.Settings.Mode), "ESC  Leave");
-            // Game settings without leaving the room
-            DrawGameplaySettingsButtonTopRight(sb, font, pixel, sw, uiScale);
-            if (_gameplaySettingsRect != Rectangle.Empty) headerBottom = Math.Max(headerBottom, _gameplaySettingsRect.Bottom + Px(4, uiScale));
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, uiScale,
                 "T: Chat  |  UP/DOWN: Rounds  |  ENTER: Round details / Pick song  |  ESC: Leave");
 

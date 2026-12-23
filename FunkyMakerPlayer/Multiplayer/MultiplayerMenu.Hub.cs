@@ -11,8 +11,8 @@ namespace FunkyMakerPlayer.Multiplayer
     /// <summary>
     /// Online hub (fork, 2026-12-23; was a list of CONNECT / LEADERBOARD / SETTINGS / BACK): big tiles for
     /// ROOMS and LEADERBOARDS, three locked "???" tiles for what is coming (online levels, weekly challenge,
-    /// marathon: "Coming soon"), your player card on the right and a ≡ menu (online settings, game
-    /// settings, exit). The server connection starts in the background when the hub opens, so ROOMS
+    /// marathon: "Coming soon"), your player card on the right and ≡ (the sidebar every online screen
+    /// shares, .Sidebar.cs). The server connection starts in the background when the hub opens, so ROOMS
     /// usually opens the room browser at once; leaving the online menu disconnects.
     /// </summary>
     public partial class MultiplayerMenu
@@ -20,8 +20,6 @@ namespace FunkyMakerPlayer.Multiplayer
         // Hub items: 0 ROOMS, 1 LEADERBOARDS, 2-4 locked, 5 player card, 6 ≡ menu button
         private const int HubRooms = 0, HubLeaderboards = 1, HubCard = 5, HubMenuButton = 6;
         private int _hubSelection;
-        private bool _hubMenuOpen;
-        private int _hubMenuSelection;
         /// <summary>The automatic connection was started for this visit (reset when the online menu is entered again or on Retry).</summary>
         private bool _hubConnectTried;
 
@@ -33,7 +31,6 @@ namespace FunkyMakerPlayer.Multiplayer
             new Color(194, 75, 153), new Color(0, 255, 255), new Color(18, 250, 5), new Color(249, 57, 63)
         };
 
-        private static readonly string[] HubMenuItems = { "ONLINE SETTINGS", "GAME SETTINGS", "EXIT ONLINE" };
 
         // ══════════════════════════════════════════════════════════════════
         // Connection
@@ -64,7 +61,7 @@ namespace FunkyMakerPlayer.Multiplayer
             NetworkManager.Instance.EnableAutoReconnect(false);
             if (NetworkManager.Instance.IsConnected || NetworkManager.Instance.IsConnecting)
                 NetworkManager.Instance.Disconnect();
-            _hubMenuOpen = false;
+            _sidebarOpen = false;
             _wantsExit = true;
         }
 
@@ -76,8 +73,6 @@ namespace FunkyMakerPlayer.Multiplayer
         {
             UpdateHubConnection();
             if (_inputCooldown > 0f) return;
-            if (_profile != null) { UpdateProfilePopup(kb, mouse); return; }
-            if (_hubMenuOpen) { UpdateHubMenu(kb, mouse); return; }
 
             string? hover = HoverHit();
             if (_mouseMovedThisFrame && hover != null && hover.StartsWith("hub:") && int.TryParse(hover[4..], out int hv))
@@ -144,45 +139,7 @@ namespace FunkyMakerPlayer.Multiplayer
                     if (MultiplayerSettings.Instance.IsLoggedIn) OpenOwnProfile();
                     else OpenLoginDialog();
                     break;
-                case HubMenuButton:
-                    _hubMenuOpen = true;
-                    _hubMenuSelection = 0;
-                    break;
-            }
-        }
-
-        private void UpdateHubMenu(KeyboardState kb, MouseState mouse)
-        {
-            string? hover = HoverHit();
-            if (_mouseMovedThisFrame && hover != null && hover.StartsWith("hubmenu:") && int.TryParse(hover[8..], out int hv))
-                _hubMenuSelection = hv;
-            if (IsKeyPressed(kb, Keys.Down)) _hubMenuSelection = (_hubMenuSelection + 1) % HubMenuItems.Length;
-            if (IsKeyPressed(kb, Keys.Up)) _hubMenuSelection = (_hubMenuSelection - 1 + HubMenuItems.Length) % HubMenuItems.Length;
-
-            string? clicked = ClickedHit(mouse);
-            int pick = -1;
-            if (IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space)) pick = _hubMenuSelection;
-            else if (clicked != null && clicked.StartsWith("hubmenu:") && int.TryParse(clicked[8..], out int ci)) pick = ci;
-            else if (IsKeyPressed(kb, Keys.Escape) || (clicked == null && IsLeftClickReleased(mouse)) || clicked == "hub:6")
-            {
-                _hubMenuOpen = false;
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-                return;
-            }
-            if (pick < 0) return;
-
-            _hubMenuOpen = false;
-            _inputCooldown = INPUT_COOLDOWN_TIME;
-            switch (pick)
-            {
-                case 0:
-                    TransitionToState(MenuState.Settings);
-                    _settingsCategory = 0;
-                    _settingsSelection = 0;
-                    _settingsScrollOffset = 0;
-                    break;
-                case 1: GameplaySettingsRequested = true; break;
-                case 2: ExitOnline(); break;
+                case HubMenuButton: OpenSidebar(); break;
             }
         }
 
@@ -199,17 +156,14 @@ namespace FunkyMakerPlayer.Multiplayer
             int margin = Px(28, s, 12);
             DrawPlayerIdentityChip(sb, font, pixel, margin, Px(18, s, 10), s);
 
-            // ≡ menu button (top right)
-            int mb = Px(46, s, 34);
-            var menuRect = new Rectangle(sw - margin - mb, Px(16, s, 8), mb, mb);
-            DrawHubMenuButton(sb, pixel, menuRect, _hubSelection == HubMenuButton || _hubMenuOpen);
-            Hit("hub:6", menuRect);
+            // ≡ (top right, the shared top bar; the hub has no BACK: ESC / EXIT ONLINE leave)
+            int barBottom = DrawTopBar(sb, font, pixel, sw, s, null, _hubSelection == HubMenuButton && !_sidebarOpen);
 
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, s,
                 "ARROWS or MOUSE: Navigate  |  ENTER or CLICK: Select  |  ESC: Back");
 
             // Player card on the right, tiles in the rest
-            int top = menuRect.Bottom + Px(26, s, 14);
+            int top = barBottom + Px(26, s, 14);
             int bottom = footerY - Px(22, s, 12);
             int cardW = ClampUi(Px(230, s), 150, sw / 4);
             int cardX = sw - margin - cardW;
@@ -248,8 +202,6 @@ namespace FunkyMakerPlayer.Multiplayer
             int wideW = (int)(gridW * 0.62f);
             DrawHubTile(sb, font, pixel, s, 4, new Rectangle(gridX + (gridW - wideW) / 2, y1 + tileH + gap, wideW, wideH), null, null, 4, HUB_LOCKED);
 
-            if (_hubMenuOpen) DrawHubMenu(sb, font, pixel, s, menuRect);
-            if (_profile != null) DrawProfilePopup(sb, font, pixel, s, sw, sh);
         }
 
         /// <summary>Notes drifting up behind the hub, in the four arrow colours.</summary>
@@ -275,8 +227,8 @@ namespace FunkyMakerPlayer.Multiplayer
             string? title, string? subtitle, int iconKind, Color color)
         {
             bool locked = title == null;
-            bool selected = _hubSelection == index && !_hubMenuOpen && _profile == null;
-            bool hovered = r.Contains(_lastMousePos) && !_hubMenuOpen && _profile == null;
+            bool selected = _hubSelection == index && !_sidebarOpen && _profile == null;
+            bool hovered = r.Contains(_lastMousePos) && !_sidebarOpen && _profile == null;
             int lift = selected || hovered ? Px(3, s, 2) : 0;
             var body = new Rectangle(r.X, r.Y - lift, r.Width, r.Height);
             int depth = Px(5, s, 3);
@@ -344,44 +296,12 @@ namespace FunkyMakerPlayer.Multiplayer
             DrawText(sb, font, text, new Vector2(x + dot + Px(8, s), y), (hovered ? Color.White : col) * _fadeAlpha, f);
         }
 
-        private void DrawHubMenuButton(SpriteBatch sb, Texture2D pixel, Rectangle r, bool selected)
-        {
-            bool hovered = r.Contains(_lastMousePos);
-            DrawPanel(sb, pixel, r.X, r.Y, r.Width, r.Height, hovered || selected ? BG_LIGHT : BG_MEDIUM,
-                selected ? Color.White : hovered ? ACCENT_WARNING : BORDER_SUBTLE, selected ? 2 : 1);
-            int lw = r.Width / 2, lh = Math.Max(2, r.Height / 12), lx = r.X + (r.Width - lw) / 2;
-            for (int i = -1; i <= 1; i++)
-                sb.Draw(pixel, new Rectangle(lx, r.Center.Y + i * lh * 3 - lh / 2, lw, lh), (hovered || selected ? Color.White : TEXT_SECONDARY) * _fadeAlpha);
-        }
-
-        private void DrawHubMenu(SpriteBatch sb, SpriteFont font, Texture2D pixel, float s, Rectangle button)
-        {
-            int f = FontPx(15, s, 11, 22);
-            int itemH = Px(44, s, 34);
-            int w = Px(240, s, 180);
-            int x = button.Right - w, y = button.Bottom + Px(8, s);
-            var panel = Hit("hubmenu-panel", new Rectangle(x, y, w, itemH * HubMenuItems.Length + Px(8, s)));
-            DrawPanel(sb, pixel, panel.X, panel.Y, panel.Width, panel.Height, BG_MEDIUM, ACCENT_PRIMARY * 0.8f, 2);
-            for (int i = 0; i < HubMenuItems.Length; i++)
-            {
-                var r = new Rectangle(x + Px(4, s), y + Px(4, s) + i * itemH, w - Px(8, s), itemH);
-                bool sel = i == _hubMenuSelection;
-                Color accent = i == 2 ? ACCENT_ERROR : ACCENT_PRIMARY;
-                if (sel) sb.Draw(pixel, r, accent * (0.18f * _fadeAlpha));
-                if (sel) sb.Draw(pixel, new Rectangle(r.X, r.Y, Px(3, s, 2), r.Height), accent * _fadeAlpha);
-                Vector2 sz = MeasureText(font, HubMenuItems[i], f);
-                DrawText(sb, font, HubMenuItems[i], new Vector2(r.X + Px(14, s), r.Y + (r.Height - sz.Y) / 2f),
-                    (sel ? Color.White : TEXT_SECONDARY) * _fadeAlpha, f);
-                Hit($"hubmenu:{i}", r);
-            }
-        }
-
         /// <summary>Right-hand card: your picture, name, rank and record (guests: a Discord login button).</summary>
         private void DrawHubPlayerCard(SpriteBatch sb, SpriteFont font, Texture2D pixel, float s, Rectangle r, bool selected)
         {
             var settings = MultiplayerSettings.Instance;
             bool loggedIn = settings.IsLoggedIn;
-            bool hovered = r.Contains(_lastMousePos) && !_hubMenuOpen && _profile == null;
+            bool hovered = r.Contains(_lastMousePos) && !_sidebarOpen && _profile == null;
             Color myColor = settings.GetPlayerColor();
             DrawPanel(sb, pixel, r.X, r.Y, r.Width, r.Height, hovered || selected ? BG_LIGHT : BG_MEDIUM,
                 selected ? Color.White : hovered ? ACCENT_WARNING : myColor * 0.7f, selected ? 2 : 1);

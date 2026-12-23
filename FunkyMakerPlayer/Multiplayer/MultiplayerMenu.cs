@@ -23,13 +23,12 @@ namespace FunkyMakerPlayer.Multiplayer
         // Menu states (fork: room system)
         private enum MenuState
         {
-            MainMenu,      // Connect / Leaderboard / Settings / Back
+            MainMenu,      // The hub (.Hub.cs)
             Connecting,    // Connecting to server...
             RoomBrowser,   // List of rooms + search + create
             RoomSettings,  // Create a room / edit (host) / view its settings
             WaitingRoom,   // Players, rounds, chat
             SongSelect,    // Pick the round's song (OFFICIAL / LOCAL)
-            Settings,      // Settings menu
             Leaderboard    // Leaderboard and stats
         }
 
@@ -43,8 +42,6 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>True while a text field is being edited (Game1 skips the -/+ volume keys then).</summary>
         public bool IsEditingText => _isEditingText || TextFieldActive || PickerTyping;
 
-        public bool GameplaySettingsRequested { get; private set; }
-        public void ConsumeGameplaySettingsRequest() => GameplaySettingsRequested = false;
 
         /// <summary>
         /// Get the connection indicator instance for use during gameplay.
@@ -73,10 +70,6 @@ namespace FunkyMakerPlayer.Multiplayer
         private List<Rectangle> _tabHitboxes = new();
         private Rectangle _backButtonRect = Rectangle.Empty;
         private Rectangle _refreshButtonRect = Rectangle.Empty;
-        // Online settings: "RESET TO DEFAULTS" button; the first click arms it for a few seconds, the second resets
-        private Rectangle _resetSettingsRect = Rectangle.Empty;
-        private float _resetSettingsArmed;
-        private Rectangle _gameplaySettingsRect = Rectangle.Empty;
         private Rectangle _shareButtonRect = Rectangle.Empty;
         private int _hoveredButton = -1;
         private Point _lastMousePos = Point.Zero;
@@ -85,12 +78,6 @@ namespace FunkyMakerPlayer.Multiplayer
         // Connection
         private string _username = "Player";
         
-        // Settings menu
-        private int _settingsCategory = 0; // 0-3 (User, Gameplay, Performance, Visual)
-        private int _settingsSelection = 0;
-        private int _settingsScrollOffset = 0;
-        private bool _isSettingFocused = false;
-        private const int MAX_SETTINGS_VISIBLE = 6;
         /// <summary>Editing the username (fork: the shared text field, so Android gets the system keyboard).</summary>
         private bool _isEditingText => IsTextField("username");
         private string _editingTextValue => _textFieldValue;
@@ -199,6 +186,7 @@ namespace FunkyMakerPlayer.Multiplayer
             };
             
             HookRoomEvents();
+            Managers.SettingsManager.OnlineHost = this;
 
             NetworkManager.Instance.OnLeaderboardReceived -= OnLeaderboardReceived;
             NetworkManager.Instance.OnLeaderboardReceived += OnLeaderboardReceived;
@@ -383,8 +371,8 @@ namespace FunkyMakerPlayer.Multiplayer
         }
 
         private readonly record struct SfxState(
-            MenuState _state, int _selection, int _settingsCategory, int _settingsSelection,
-            bool _isSettingFocused, bool _isEditingText, string _editingTextValue, int _leaderboardTab,
+            MenuState _state, int _selection, bool _sidebarOpen, int _sidebarSelection,
+            bool _unused, bool _isEditingText, string _editingTextValue, int _leaderboardTab,
             int _leaderboardSelection, int _levelSelection, LevelSource _selectedSource, bool _amReady,
             int _readyCount, string _errorMessage, int _chatCount, bool _myTurn, int _roomListSelection, string _textField);
 
@@ -395,7 +383,7 @@ namespace FunkyMakerPlayer.Multiplayer
         {
             var room = RoomClient.Instance;
             int ready = room.State?.Members.Count(m => m.Status == Protocol.StatusReady) ?? 0;
-            return new(_state, _selection, _settingsCategory, _settingsSelection, _isSettingFocused,
+            return new(_state, _selection, _sidebarOpen, _sidebarSelection, false,
                 _isEditingText, _editingTextValue, _leaderboardTab, _leaderboardSelection, _levelSelection,
                 _selectedSource, room.Me?.Status == Protocol.StatusReady, ready, _errorMessage, room.Chat.Count,
                 room.IsMyTurn, _roomListSelection, _textFieldValue);
@@ -413,11 +401,11 @@ namespace FunkyMakerPlayer.Multiplayer
             else
             {
                 if (_selection != b._selection || _roomListSelection != b._roomListSelection) UiSfx.Play(UiSound.Move);
-                if (_settingsSelection != b._settingsSelection) UiSfx.Play(UiSound.MoveRow);
+                if (_sidebarSelection != b._sidebarSelection && _sidebarOpen) UiSfx.Play(UiSound.MoveRow);
+                if (_sidebarOpen != b._sidebarOpen) UiSfx.Play(_sidebarOpen ? UiSound.Focus : UiSound.Back);
                 if (_leaderboardSelection != b._leaderboardSelection || _levelSelection != b._levelSelection) UiSfx.Play(UiSound.MoveList);
-                if (_settingsCategory != b._settingsCategory || _leaderboardTab != b._leaderboardTab || _selectedSource != b._selectedSource)
+                if (_leaderboardTab != b._leaderboardTab || _selectedSource != b._selectedSource)
                     UiSfx.Play(UiSound.SubTab);
-                if (_isSettingFocused != b._isSettingFocused) UiSfx.Play(_isSettingFocused ? UiSound.Focus : UiSound.Back);
                 if (_isEditingText != b._isEditingText) UiSfx.Play(_isEditingText ? UiSound.Focus : UiSound.Confirm);
                 else if (_isEditingText && _editingTextValue != b._editingTextValue) UiSfx.Play(UiSound.Type);
                 if (_textFieldValue != b._textField && _textFieldValue.Length > b._textField.Length) UiSfx.Play(UiSound.Type);
@@ -434,7 +422,7 @@ namespace FunkyMakerPlayer.Multiplayer
         private static int StateDepth(MenuState state) => state switch
         {
             MenuState.MainMenu => 0,
-            MenuState.Settings or MenuState.Leaderboard or MenuState.Connecting or MenuState.RoomBrowser => 1,
+            MenuState.Leaderboard or MenuState.Connecting or MenuState.RoomBrowser => 1,
             MenuState.RoomSettings => 2,
             MenuState.WaitingRoom => 3,
             _ => 4, // SongSelect
@@ -583,12 +571,22 @@ namespace FunkyMakerPlayer.Multiplayer
                 return;
             }
 
-            // The "Settings" pill opens the game settings without leaving Multiplayer
-            if (!_isEditingText && !TextFieldActive && _state != MenuState.Connecting &&
-                _inputCooldown <= 0f && IsRectClicked(mouse, _gameplaySettingsRect))
+            // A player's profile (hub card, leaderboard, sidebar) and the sidebar take all input while open
+            _sidebarAnim = _sidebarOpen ? Math.Min(1f, _sidebarAnim + dt * 7f) : Math.Max(0f, _sidebarAnim - dt * 7f);
+            if (_profile != null || _sidebarOpen)
             {
-                GameplaySettingsRequested = true;
-                _inputCooldown = INPUT_COOLDOWN_TIME;
+                if (_profile != null) { if (_inputCooldown <= 0f) UpdateProfilePopup(kb, mouse); }
+                else UpdateSidebar(kb, mouse, dt);
+                if (_state == MenuState.MainMenu) UpdateHubConnection();
+                _prevKb = kb;
+                _prevMouse = mouse;
+                return;
+            }
+
+            // ≡ (top right of every screen) opens the sidebar
+            if (!_isEditingText && !TextFieldActive && _inputCooldown <= 0f && ClickedHit(mouse) == "menu")
+            {
+                OpenSidebar();
                 _prevKb = kb;
                 _prevMouse = mouse;
                 return;
@@ -614,9 +612,6 @@ namespace FunkyMakerPlayer.Multiplayer
                     break;
                 case MenuState.SongSelect:
                     UpdateSongSelect(kb, mouse, dt);
-                    break;
-                case MenuState.Settings:
-                    UpdateSettings(kb, mouse, dt);
                     break;
                 case MenuState.Leaderboard:
                     UpdateLeaderboard(kb, mouse, dt);
@@ -650,11 +645,9 @@ namespace FunkyMakerPlayer.Multiplayer
             _tabHitboxes.Clear();
             _backButtonRect = Rectangle.Empty;
             _refreshButtonRect = Rectangle.Empty;
-            _resetSettingsRect = Rectangle.Empty;
-            _gameplaySettingsRect = Rectangle.Empty;
+            _menuButtonRect = Rectangle.Empty;
             _shareButtonRect = Rectangle.Empty;
             _hoveredButton = -1;
-            _isSettingFocused = false;
             if (TextFieldActive) EndTextField();
             _prevKb = LayoutKeyboard.GetState();
             _prevMouse = Mouse.GetState();
@@ -764,274 +757,6 @@ namespace FunkyMakerPlayer.Multiplayer
             }
         }
         
-        private void UpdateSettings(KeyboardState kb, MouseState mouse, float dt)
-        {
-            var settings = MultiplayerSettings.Instance;
-
-            // Handle text editing BEFORE cooldown so typed characters are never dropped
-            if (UpdateTextField(kb, dt)) return;
-
-            _resetSettingsArmed = Math.Max(0f, _resetSettingsArmed - dt);
-            if (_inputCooldown > 0f) return;
-
-            // Clicking top-right ESC: Back saves & exits
-            if (IsRectClicked(mouse, _backButtonRect))
-            {
-                SaveSettings();
-                TransitionToState(MenuState.MainMenu);
-                return;
-            }
-
-            // RESET TO DEFAULTS: first click asks, a second click within 3 s resets every online setting
-            if (IsRectClicked(mouse, _resetSettingsRect))
-            {
-                if (_resetSettingsArmed > 0f)
-                {
-                    settings.ResetToDefaults();
-                    SaveSettings();
-                    Game1.SaveSettings();   // Show Opponent Notes lives in settings.json
-                    _resetSettingsArmed = 0f;
-                    _isSettingFocused = false;
-                    FunkyMakerPlayer.UI.UiSfx.Play(FunkyMakerPlayer.UI.UiSound.Undo);
-                }
-                else
-                {
-                    _resetSettingsArmed = 3f;
-                    FunkyMakerPlayer.UI.UiSfx.Play(FunkyMakerPlayer.UI.UiSound.Notice);
-                }
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-                return;
-            }
-
-            // Clicking category tabs switches category immediately
-            for (int c = 0; c < _tabHitboxes.Count; c++)
-            {
-                if (IsRectClicked(mouse, _tabHitboxes[c]))
-                {
-                    _settingsCategory = c;
-                    _settingsSelection = 0;
-                    _settingsScrollOffset = 0;
-                    _isSettingFocused = false;
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                    return;
-                }
-            }
-
-            int itemCount = GetSettingsCategoryItemCount(_settingsCategory);
-            var categorySettings = GetCategorySettings(_settingsCategory, settings);
-
-            // Mouse wheel scrolls setting list
-            int wheelDelta = mouse.ScrollWheelValue - _prevMouse.ScrollWheelValue;
-            if (wheelDelta != 0 && itemCount > 0 && !_isSettingFocused)
-            {
-                int step = wheelDelta > 0 ? -1 : 1;
-                _settingsSelection = (_settingsSelection + step + itemCount) % itemCount;
-                AdjustSettingsScroll();
-            }
-
-            // Mouse arrow & row interactions
-            for (int i = 0; i < _clickableAreas.Count; i++)
-            {
-                int actualIndex = _settingsScrollOffset + i;
-                if (actualIndex < 0 || actualIndex >= categorySettings.Count)
-                    continue;
-
-                bool isAdjustable = categorySettings[actualIndex].IsAdjustable;
-
-                // Click left arrow (<) or right arrow (>)
-                if (IsLeftClickReleased(mouse))
-                {
-                    Point mousePos = new Point(mouse.X, mouse.Y);
-                    if (isAdjustable && i < _leftArrowAreas.Count && _leftArrowAreas[i].Contains(mousePos))
-                    {
-                        _settingsSelection = actualIndex;
-                        _isSettingFocused = false;
-                        if (categorySettings[actualIndex].IsToggle)
-                            ToggleSettingValue(_settingsCategory, actualIndex);
-                        else
-                            ModifySettingValue(_settingsCategory, actualIndex, -1);
-                        _inputCooldown = INPUT_COOLDOWN_TIME;
-                        return;
-                    }
-                    if (isAdjustable && i < _rightArrowAreas.Count && _rightArrowAreas[i].Contains(mousePos))
-                    {
-                        _settingsSelection = actualIndex;
-                        _isSettingFocused = false;
-                        if (categorySettings[actualIndex].IsToggle)
-                            ToggleSettingValue(_settingsCategory, actualIndex);
-                        else
-                            ModifySettingValue(_settingsCategory, actualIndex, 1);
-                        _inputCooldown = INPUT_COOLDOWN_TIME;
-                        return;
-                    }
-                }
-
-                // Single-click row body: edit Username / toggle bool / focus adjustable
-                if (IsButtonClicked(mouse, i))
-                {
-                    _settingsSelection = actualIndex;
-                    if (_settingsCategory == 0 && actualIndex == 0)
-                    {
-                        ActivateAccountRow();
-                        _isSettingFocused = false;
-                    }
-                    else if (categorySettings[actualIndex].IsToggle)
-                    {
-                        _isSettingFocused = false;
-                        ToggleSettingValue(_settingsCategory, actualIndex);
-                    }
-                    else
-                    {
-                        _isSettingFocused = !_isSettingFocused;
-                    }
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                    return;
-                }
-
-                // Hover updates selection ONLY when mouse moved
-                if (_mouseMovedThisFrame && _hoveredButton == i && actualIndex != _settingsSelection)
-                {
-                    _settingsSelection = actualIndex;
-                    _isSettingFocused = false;
-                }
-            }
-
-
-            // LEFT / RIGHT: adjust value if focused, else switch category (matching SettingsManager!)
-            if (IsKeyPressed(kb, Keys.Left))
-            {
-                if (_isSettingFocused && _settingsSelection < categorySettings.Count)
-                {
-                    if (categorySettings[_settingsSelection].IsToggle)
-                        ToggleSettingValue(_settingsCategory, _settingsSelection);
-                    else
-                        ModifySettingValue(_settingsCategory, _settingsSelection, -1);
-                }
-                else
-                {
-                    _settingsCategory = (_settingsCategory - 1 + 4) % 4;
-                    _settingsSelection = 0;
-                    _settingsScrollOffset = 0;
-                    _isSettingFocused = false;
-                }
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-                return;
-            }
-            if (IsKeyPressed(kb, Keys.Right))
-            {
-                if (_isSettingFocused && _settingsSelection < categorySettings.Count)
-                {
-                    if (categorySettings[_settingsSelection].IsToggle)
-                        ToggleSettingValue(_settingsCategory, _settingsSelection);
-                    else
-                        ModifySettingValue(_settingsCategory, _settingsSelection, 1);
-                }
-                else
-                {
-                    _settingsCategory = (_settingsCategory + 1) % 4;
-                    _settingsSelection = 0;
-                    _settingsScrollOffset = 0;
-                    _isSettingFocused = false;
-                }
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-                return;
-            }
-
-            // Navigate settings with UP/DOWN (also clears focus)
-            if (itemCount > 0)
-            {
-                if (IsKeyPressed(kb, Keys.Down))
-                {
-                    _settingsSelection = (_settingsSelection + 1) % itemCount;
-                    _isSettingFocused = false;
-                    AdjustSettingsScroll();
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                }
-                if (IsKeyPressed(kb, Keys.Up))
-                {
-                    _settingsSelection = (_settingsSelection - 1 + itemCount) % itemCount;
-                    _isSettingFocused = false;
-                    AdjustSettingsScroll();
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                }
-
-                // ENTER / SPACE: start editing Username / toggle bool / focus adjustable
-                if (IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space))
-                {
-                    if (_settingsCategory == 0 && _settingsSelection == 0)
-                    {
-                        ActivateAccountRow();
-                        _isSettingFocused = false;
-                    }
-                    else if (_settingsSelection < categorySettings.Count && categorySettings[_settingsSelection].IsToggle)
-                    {
-                        _isSettingFocused = false;
-                        ToggleSettingValue(_settingsCategory, _settingsSelection);
-                    }
-                    else
-                    {
-                        _isSettingFocused = !_isSettingFocused;
-                    }
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                }
-            }
-
-            // ESC unfocuses first, then saves & exits to MainMenu
-            if (IsKeyPressed(kb, Keys.Escape))
-            {
-                if (_isSettingFocused)
-                {
-                    _isSettingFocused = false;
-                    _inputCooldown = INPUT_COOLDOWN_TIME;
-                }
-                else
-                {
-                    SaveSettings();
-                    TransitionToState(MenuState.MainMenu);
-                }
-            }
-        }
-
-        private void AdjustSettingsScroll()
-        {
-            if (_settingsSelection >= _settingsScrollOffset + MAX_SETTINGS_VISIBLE)
-                _settingsScrollOffset = _settingsSelection - MAX_SETTINGS_VISIBLE + 1;
-            else if (_settingsSelection < _settingsScrollOffset)
-                _settingsScrollOffset = _settingsSelection;
-        }
-        
-        private void SaveSettings()
-        {
-            var settings = MultiplayerSettings.Instance;
-            settings.Save();
-            
-            // Apply connection indicator settings
-            _connectionIndicator.Mode = settings.InterfaceMode == MultiplayerSettings.UIMode.Compact 
-                ? UI.ConnectionIndicator.DisplayMode.Compact 
-                : UI.ConnectionIndicator.DisplayMode.Detailed;
-            _connectionIndicator.Position = (UI.ConnectionIndicator.IndicatorPosition)((int)settings.ConnectionIndicatorPosition);
-            
-            // Update username
-            _username = settings.Username;
-            
-            // Send updated settings to server if connected
-            if (NetworkManager.Instance.IsConnected)
-                ResendProfile();
-            
-            Console.WriteLine("[Settings] Settings saved and synced");
-        }
-        
-        private int GetSettingsCategoryItemCount(int category)
-        {
-            return category switch
-            {
-                0 => 3,  // User: Username, Player Color, My Character (Local)
-                1 => 6,  // Gameplay: ShowOpponentNotes, Scores list, Scores list side, ShowConnectionQuality, Opponent Notes Opacity, Teams rival strumline
-                2 => 4,  // Performance: UpdateRate, EnableInterpolation, osu! videos, Chart Only (No Sprites)
-                _ => 3,  // Visual: HudOpacity, ConnectionIndicatorPosition, InterfaceMode
-            };
-        }
-
         private void CycleEquippedCharacter(int direction)
         {
             var settings = MultiplayerSettings.Instance;
@@ -1056,186 +781,6 @@ namespace FunkyMakerPlayer.Multiplayer
             return match != null ? match.Name : $"{slug} (missing)";
         }
         
-        private void ModifySettingValue(int category, int selection, int direction)
-        {
-            var settings = MultiplayerSettings.Instance;
-            
-            switch (category)
-            {
-                case 0: // User
-                    if (selection == 1) // Player Color
-                        settings.PlayerColorHue = (settings.PlayerColorHue + direction * 10 + 360) % 360;
-                    else if (selection == 2) // My Character (Local)
-                    {
-                        CycleEquippedCharacter(direction);
-                        return;
-                    }
-                    break;
-                    
-                case 1: // Gameplay
-                    if (selection == 4) // GhostTransparency
-                        settings.GhostTransparency = Math.Clamp(settings.GhostTransparency + direction * 10, 0, 100);
-                    else
-                        ToggleSettingValue(category, selection);
-                    break;
-                    
-                case 2: // Performance
-                    if (selection == 0) // UpdateRate
-                    {
-                        if (direction > 0)
-                        {
-                            settings.UpdateRate = settings.UpdateRate switch
-                            {
-                                MultiplayerSettings.NetworkUpdateRate.Low => MultiplayerSettings.NetworkUpdateRate.Medium,
-                                MultiplayerSettings.NetworkUpdateRate.Medium => MultiplayerSettings.NetworkUpdateRate.High,
-                                _ => MultiplayerSettings.NetworkUpdateRate.High
-                            };
-                        }
-                        else
-                        {
-                            settings.UpdateRate = settings.UpdateRate switch
-                            {
-                                MultiplayerSettings.NetworkUpdateRate.High => MultiplayerSettings.NetworkUpdateRate.Medium,
-                                MultiplayerSettings.NetworkUpdateRate.Medium => MultiplayerSettings.NetworkUpdateRate.Low,
-                                _ => MultiplayerSettings.NetworkUpdateRate.Low
-                            };
-                        }
-                    }
-                    else
-                    {
-                        ToggleSettingValue(category, selection);
-                        return; // saved there
-                    }
-                    break;
-                    
-                case 3: // Visual
-                    switch (selection)
-                    {
-                        case 0: // HudOpacity
-                            settings.HudOpacity = Math.Clamp(settings.HudOpacity + direction * 10, 10, 100);
-                            break;
-                        case 1: // ConnectionIndicatorPosition
-                            int posCount = Enum.GetValues(typeof(MultiplayerSettings.IndicatorPosition)).Length;
-                            int currentPos = (int)settings.ConnectionIndicatorPosition;
-                            settings.ConnectionIndicatorPosition = (MultiplayerSettings.IndicatorPosition)((currentPos + direction + posCount) % posCount);
-                            _connectionIndicator.Position = (UI.ConnectionIndicator.IndicatorPosition)((int)settings.ConnectionIndicatorPosition);
-                            break;
-                        case 2: // InterfaceMode
-                            settings.InterfaceMode = settings.InterfaceMode == MultiplayerSettings.UIMode.Compact 
-                                ? MultiplayerSettings.UIMode.Full 
-                                : MultiplayerSettings.UIMode.Compact;
-                            _connectionIndicator.Mode = settings.InterfaceMode == MultiplayerSettings.UIMode.Compact 
-                                ? UI.ConnectionIndicator.DisplayMode.Compact 
-                                : UI.ConnectionIndicator.DisplayMode.Detailed;
-                            break;
-                    }
-                    break;
-            }
-            
-            settings.Save();
-            if (NetworkManager.Instance.IsConnected)
-            {
-                if (category == 0) ResendProfile();
-            }
-        }
-        
-        /// <summary>Settings → User → Discord: log in; while waiting, open the login page again; logged in: log out (asks once).</summary>
-        private void ActivateAccountRow()
-        {
-            var login = DiscordLogin.Instance;
-            if (MultiplayerSettings.Instance.IsLoggedIn)
-            {
-                if (_logoutArmedUntil > DateTime.UtcNow)
-                {
-                    _logoutArmedUntil = DateTime.MinValue;
-                    login.Logout();
-                    _username = MultiplayerSettings.Instance.Username;
-                }
-                else _logoutArmedUntil = DateTime.UtcNow.AddSeconds(4);
-                return;
-            }
-            OpenLoginDialog();
-        }
-
-        /// <summary>A first click on the Discord row while logged in arms "log out" until then.</summary>
-        private DateTime _logoutArmedUntil = DateTime.MinValue;
-
-        private string AccountRowValue()
-        {
-            var settings = MultiplayerSettings.Instance;
-            var login = DiscordLogin.Instance;
-            if (settings.IsLoggedIn)
-                return _logoutArmedUntil > DateTime.UtcNow ? "Click again to log out" : settings.AccountName;
-            return login.State switch
-            {
-                DiscordLogin.LoginState.Starting => "Opening Discord...",
-                DiscordLogin.LoginState.Waiting => "Waiting for Discord...",
-                _ => "Log in with Discord",
-            };
-        }
-
-        private string AccountRowDescription()
-        {
-            var settings = MultiplayerSettings.Instance;
-            var login = DiscordLogin.Instance;
-            if (settings.IsLoggedIn)
-                return $"Logged in as @{settings.AccountDiscordName}. Your name and picture come from Discord; your rankings follow you on every device. Click to log out.";
-            string msg = !string.IsNullOrEmpty(NetworkManager.Instance.SessionNotice) ? NetworkManager.Instance.SessionNotice + " " : "";
-            return msg + "Log in with Discord to create and join rooms. Without an account you can still look at rooms and leaderboards.";
-        }
-
-        private void ToggleSettingValue(int category, int selection)
-        {
-            var settings = MultiplayerSettings.Instance;
-            
-            switch (category)
-            {
-                case 0: // User
-                    if (selection == 0) // Discord account
-                        ActivateAccountRow();
-                    else if (selection == 2)
-                        CycleEquippedCharacter(1);
-                    break;
-                    
-                case 1: // Gameplay
-                    switch (selection)
-                    {
-                        case 0:
-                            // Same setting as Settings → Opponent Strumline (saved in settings.json)
-                            settings.ShowOpponentNotes = !settings.ShowOpponentNotes;
-                            Game1.SaveSettings();
-                            break;
-                        case 1: settings.ShowOpponentScore = !settings.ShowOpponentScore; break;
-                        case 2:
-                            settings.ScoreListPosition = settings.ScoreListPosition == MultiplayerSettings.ScoreListSide.Left
-                                ? MultiplayerSettings.ScoreListSide.Right : MultiplayerSettings.ScoreListSide.Left;
-                            break;
-                        case 3: settings.ShowConnectionQuality = !settings.ShowConnectionQuality; break;
-                        case 5:
-                            settings.TeamsRivalStrumline = settings.TeamsRivalStrumline == MultiplayerSettings.RivalStrumlineMode.RealPlayer
-                                ? MultiplayerSettings.RivalStrumlineMode.Cpu : MultiplayerSettings.RivalStrumlineMode.RealPlayer;
-                            break;
-                    }
-                    break;
-                    
-                case 2: // Performance
-                    if (selection == 1) // EnableInterpolation
-                        settings.EnableInterpolation = !settings.EnableInterpolation;
-                    else if (selection == 2) // osu! songs without video
-                    {
-                        settings.OsuSkipVideo = !settings.OsuSkipVideo;
-                        if (NetworkManager.Instance.IsConnected) ResendProfile(); // the server picks the variant
-                    }
-                    else if (selection == 3) // FNF Chart Only (No Sprites)
-                    {
-                        settings.ChartOnlyMode = !settings.ChartOnlyMode;
-                        RoomClient.Instance.OnChartOnlyModeChanged();
-                    }
-                    break;
-            }
-
-            settings.Save();
-        }
 
         /// <summary>
         /// Connect to multiplayer server.
@@ -1479,8 +1024,7 @@ namespace FunkyMakerPlayer.Multiplayer
             _tabHitboxes.Clear();
             _backButtonRect = Rectangle.Empty;
             _refreshButtonRect = Rectangle.Empty;
-            _resetSettingsRect = Rectangle.Empty;
-            _gameplaySettingsRect = Rectangle.Empty;
+            _menuButtonRect = Rectangle.Empty;
             _shareButtonRect = Rectangle.Empty;
             _importButtonRect = Rectangle.Empty;
             _deleteButtonRect = Rectangle.Empty;
@@ -1518,9 +1062,6 @@ namespace FunkyMakerPlayer.Multiplayer
                     DrawSongSelect(sb, font, pixel, screenWidth, screenHeight);
                     DrawDeleteConfirm(sb, font, pixel, screenWidth, screenHeight);
                     break;
-                case MenuState.Settings:
-                    DrawSettingsModern(sb, font, pixel, screenWidth, screenHeight);
-                    break;
                 case MenuState.Leaderboard:
                     DrawLeaderboardModern(sb, font, pixel, screenWidth, screenHeight);
                     break;
@@ -1533,16 +1074,17 @@ namespace FunkyMakerPlayer.Multiplayer
                 _state != MenuState.SongSelect) // the Freeplay browser uses the whole screen (fork)
             {
                 _connectionIndicator?.SetFontRenderer(_fontRenderer);
-                int topRightSafeY = _backButtonRect != Rectangle.Empty ? _backButtonRect.Bottom + 8 : 0;
-                if (_gameplaySettingsRect != Rectangle.Empty && _gameplaySettingsRect.X >= screenWidth / 2)
-                    topRightSafeY = Math.Max(topRightSafeY, _gameplaySettingsRect.Bottom + 8);
+                int topRightSafeY = _menuButtonRect != Rectangle.Empty ? _menuButtonRect.Bottom + 8 : 0;
                 if (_refreshButtonRect != Rectangle.Empty && _refreshButtonRect.X >= screenWidth / 2)
                     topRightSafeY = Math.Max(topRightSafeY, _refreshButtonRect.Bottom + 8);
                 // Top-left: beside the identity chip, not over it (fork, 2026-11-28; the room browser had both there)
-                int topLeftSafeX = _identityChipRect != Rectangle.Empty ? _identityChipRect.Right + 8 : 0;
+                int topLeftSafeX = _identityChipRect != Rectangle.Empty ? _identityChipRect.Right + 8
+                    : _backButtonRect != Rectangle.Empty ? _backButtonRect.Right + 8 : 0;
                 _connectionIndicator?.Draw(sb, font, pixel, screenWidth, screenHeight, topRightSafeY, topLeftSafeX);
             }
             
+            if (_profile != null) DrawProfilePopup(sb, font, pixel, uiScale, screenWidth, screenHeight);
+            DrawSidebar(sb, font, pixel, screenWidth, screenHeight);
             if (_loginDialogOpen) DrawLoginDialog(sb, font, pixel, screenWidth, screenHeight);
 
             // Draw error toast overlay if present
@@ -1818,50 +1360,6 @@ namespace FunkyMakerPlayer.Multiplayer
             sb.Draw(pixel, new Rectangle(trackX, thumbY, trackW, 2), Color.White * (0.35f * _fadeAlpha));
         }
 
-        private void DrawGameplaySettingsButton(SpriteBatch sb, SpriteFont font, Texture2D pixel, int x, int y, float uiScale)
-        {
-            const string label = "Settings";
-            int fontSize = FontPx(13, uiScale, 10, 18);
-            Vector2 sz = MeasureText(font, label, fontSize);
-            int btnW = (int)MathF.Ceiling(sz.X) + Px(24, uiScale);
-            int btnH = Px(32, uiScale, 24);
-            _gameplaySettingsRect = new Rectangle(x, y, btnW, btnH);
-
-            bool hovered = _gameplaySettingsRect.Contains(_lastMousePos);
-            Color bg = hovered ? BG_LIGHT : BG_MEDIUM;
-            Color border = hovered ? ACCENT_PRIMARY : ACCENT_PRIMARY * 0.55f;
-            DrawPanel(sb, pixel, x, y, btnW, btnH, bg, border, hovered ? 2 : 1, ACCENT_PRIMARY);
-
-            Vector2 pos = new Vector2(x + (btnW - sz.X) / 2f, y + (btnH - sz.Y) / 2f);
-            DrawText(sb, font, label, pos, (hovered ? Color.White : ACCENT_PRIMARY) * _fadeAlpha, fontSize);
-        }
-
-        private void DrawGameplaySettingsButtonTopRight(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, float uiScale)
-        {
-            const string label = "Settings";
-            int fontSize = FontPx(13, uiScale, 10, 18);
-            Vector2 sz = MeasureText(font, label, fontSize);
-            int btnW = (int)MathF.Ceiling(sz.X) + Px(24, uiScale);
-            int btnH = Px(32, uiScale, 24);
-
-            int gap = Px(10, uiScale, 6);
-            int margin = Px(24, uiScale, 12);
-            int btnX = _backButtonRect != Rectangle.Empty
-                ? _backButtonRect.Left - btnW - gap
-                : screenWidth - btnW - margin;
-            int btnY = _backButtonRect != Rectangle.Empty
-                ? _backButtonRect.Y + (_backButtonRect.Height - btnH) / 2
-                : Px(18, uiScale, 10);
-
-            if (btnX < screenWidth / 2 + Px(140, uiScale) && _backButtonRect != Rectangle.Empty)
-            {
-                btnX = _backButtonRect.Right - btnW;
-                btnY = _backButtonRect.Bottom + Px(6, uiScale);
-            }
-
-            DrawGameplaySettingsButton(sb, font, pixel, btnX, btnY, uiScale);
-        }
-
         private void DrawBackButton(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, float uiScale, string? label = null)
         {
             label ??= FunkyMakerPlayer.UI.PointerInput.BackLabel;
@@ -1870,11 +1368,12 @@ namespace FunkyMakerPlayer.Multiplayer
                 label = "<  " + label[3..].TrimStart();
             int fontSize = FontPx(14, uiScale, 11, 20);
             Vector2 sz = MeasureText(font, label, fontSize);
+            // Top left, as tall as ≡ on the right (the shared top bar, .Sidebar.cs)
             int btnW = Math.Max(Px(120, uiScale), (int)sz.X + Px(28, uiScale));
-            int btnH = Px(34, uiScale, 28);
-            int margin = Px(24, uiScale, 12);
-            int btnX = screenWidth - btnW - margin;
-            int btnY = Px(18, uiScale, 10);
+            var menu = MenuButtonRect(screenWidth, uiScale);
+            int btnH = menu.Height;
+            int btnX = Px(28, uiScale, 12);
+            int btnY = menu.Y;
             _backButtonRect = new Rectangle(btnX, btnY, btnW, btnH);
 
             bool hovered = _backButtonRect.Contains(_lastMousePos);
@@ -1933,9 +1432,12 @@ namespace FunkyMakerPlayer.Multiplayer
 
         private int DrawScreenHeader(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, float uiScale, string title, string? subtitle, Color accent, string? backLabel = null)
         {
-            DrawBackButton(sb, font, pixel, sw, uiScale, backLabel);
+            DrawTopBar(sb, font, pixel, sw, uiScale, backLabel ?? FunkyMakerPlayer.UI.PointerInput.BackLabel);
 
             int titleSize = FontPx(30, uiScale, 18, 44);
+            // Between BACK and ≡
+            int side = Math.Max(_backButtonRect.Right, sw - _menuButtonRect.Left) + Px(16, uiScale);
+            title = TruncateToWidth(font, title, sw - side * 2, titleSize);
             Vector2 tSz = MeasureText(font, title, titleSize);
             int titleY = Px(18, uiScale, 12);
             DrawText(sb, font, title, new Vector2(sw / 2f - tSz.X / 2f, titleY), accent * _fadeAlpha, titleSize, shadow: true);
@@ -2087,7 +1589,7 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DrawConnectingModern(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, int screenHeight)
         {
             float uiScale = GetUiScale(screenWidth, screenHeight);
-            DrawBackButton(sb, font, pixel, screenWidth, uiScale, "ESC  Cancel");
+            DrawTopBar(sb, font, pixel, screenWidth, uiScale, "ESC  Cancel");
 
             int panelW = ClampUi(Px(520, uiScale), 300, screenWidth - 40);
             int panelH = Px(250, uiScale, 190);
@@ -2213,8 +1715,6 @@ namespace FunkyMakerPlayer.Multiplayer
                         st.Members.Count, st.Settings.MaxPlayers);
                 case MenuState.Leaderboard:
                     return ("Multiplayer", "Viewing Leaderboard", null, 0, 2);
-                case MenuState.Settings:
-                    return ("Multiplayer", "Multiplayer Settings", null, 0, 2);
                 default:
                     return ("Multiplayer", "In Multiplayer Menu", null, 0, 2);
             }
@@ -2235,7 +1735,8 @@ namespace FunkyMakerPlayer.Multiplayer
         {
             _wantsExit = false;
             _hubConnectTried = false; // connect again next time the online menu opens
-            _hubMenuOpen = false;
+            _sidebarOpen = false;
+            _sidebarAnim = 0f;
             _hubSelection = HubRooms;
             _profile = null;
         }
@@ -2270,412 +1771,6 @@ namespace FunkyMakerPlayer.Multiplayer
             
             // Clear all cached official levels from memory
             LevelCache.Instance.ClearCache();
-        }
-        
-        private void DrawSettingsModern(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, int screenHeight)
-        {
-            var settings = MultiplayerSettings.Instance;
-            float uiScale = GetUiScale(screenWidth, screenHeight);
-
-            DrawBackButton(sb, font, pixel, screenWidth, uiScale, FunkyMakerPlayer.UI.PointerInput.BackLabel);
-            DrawGameplaySettingsButtonTopRight(sb, font, pixel, screenWidth, uiScale);
-
-            // Title
-            int titleFont = FontPx(28, uiScale, 18, 40);
-            string title = "MULTIPLAYER SETTINGS";
-            Vector2 titleSize = MeasureText(font, title, titleFont);
-            int titleY = Px(16, uiScale, 10);
-            DrawText(sb, font, title, new Vector2(screenWidth / 2f - titleSize.X / 2f, titleY), ACCENT_WARNING * _fadeAlpha, titleFont, shadow: true);
-
-            // Category tabs (4 active categories only)
-            string[] categories = { "USER", "GAMEPLAY", "PERFORMANCE", "VISUAL" };
-            int tabSpacing = Px(12, uiScale, 6);
-            int maxTabBarW = ClampUi(Px(860, uiScale), 340, screenWidth - Px(60, uiScale));
-            int tabW = Math.Min(Px(190, uiScale), (maxTabBarW - tabSpacing * (categories.Length - 1)) / categories.Length);
-            int tabH = Px(40, uiScale, 30);
-            int totalTabsW = categories.Length * tabW + (categories.Length - 1) * tabSpacing;
-            int tabStartX = screenWidth / 2 - totalTabsW / 2;
-            int tabY = titleY + (int)MathF.Ceiling(titleSize.Y) + Px(12, uiScale, 8);
-            int tabFont = FontPx(14, uiScale, 11, 20);
-
-            for (int c = 0; c < categories.Length; c++)
-            {
-                bool selected = c == _settingsCategory;
-                int catX = tabStartX + c * (tabW + tabSpacing);
-                var tabRect = new Rectangle(catX, tabY, tabW, tabH);
-                _tabHitboxes.Add(tabRect);
-
-                bool hovered = tabRect.Contains(_lastMousePos);
-                Color bgColor = selected ? BG_LIGHT : (hovered ? new Color(28, 28, 46) : BG_MEDIUM);
-                Color borderColor = selected ? ACCENT_WARNING : (hovered ? ACCENT_PRIMARY : BORDER_SUBTLE);
-
-                DrawPanel(sb, pixel, catX, tabY, tabW, tabH, bgColor, borderColor, selected ? 2 : 1);
-                if (selected)
-                    sb.Draw(pixel, new Rectangle(catX, tabY + tabH - Px(3, uiScale, 2), tabW, Px(3, uiScale, 2)), ACCENT_WARNING * _fadeAlpha);
-
-                Vector2 catTextSize = MeasureText(font, categories[c], tabFont);
-                Vector2 catTextPos = new Vector2(catX + tabW / 2f - catTextSize.X / 2f, tabY + tabH / 2f - catTextSize.Y / 2f);
-                Color textColor = selected ? ACCENT_WARNING : (hovered ? TEXT_PRIMARY : TEXT_SECONDARY);
-                DrawText(sb, font, categories[c], catTextPos, textColor * _fadeAlpha, tabFont, shadow: selected);
-            }
-
-            int footerY = DrawFooterBar(sb, font, pixel, screenWidth, screenHeight, uiScale,
-                "LEFT/RIGHT: Category  |  UP/DOWN: Navigate  |  ENTER/CLICK: Edit/Toggle/Focus  |  </> or L/R (Focused): Adjust  |  ESC: Save & Back");
-
-            int panelW = ClampUi(Px(920, uiScale), 360, screenWidth - Px(60, uiScale));
-            // Touch (fork, 2026-11-28): narrower, so a row's label and its control aren't a screen apart
-            if (FunkyMakerPlayer.UI.PointerInput.IsTouch) panelW = ClampUi(Px(760, uiScale), 360, screenWidth - Px(60, uiScale));
-            int panelX = screenWidth / 2 - panelW / 2;
-            int panelY = tabY + tabH + Px(14, uiScale, 8);
-            int descH = Px(74, uiScale, 58);
-            int descGap = Px(10, uiScale, 6);
-            int descY = footerY - Px(10, uiScale, 6) - descH;
-            int resetH = Px(30, uiScale, 24);
-            int panelH = Math.Max(180, descY - descGap - panelY - resetH - descGap);
-
-            DrawPanel(sb, pixel, panelX, panelY, panelW, panelH, BG_MEDIUM, ACCENT_PRIMARY * 0.7f, 2);
-
-            // RESET TO DEFAULTS (right-aligned under the list; asks for a second click)
-            {
-                bool armed = _resetSettingsArmed > 0f;
-                string resetLabel = armed ? "CLICK AGAIN TO RESET EVERYTHING" : "RESET TO DEFAULTS";
-                int resetFont = FontPx(12, uiScale, 10, 17);
-                Vector2 rSz = MeasureText(font, resetLabel, resetFont);
-                int resetW = (int)MathF.Ceiling(rSz.X) + Px(28, uiScale);
-                int resetY = panelY + panelH + descGap;
-                _resetSettingsRect = new Rectangle(panelX + panelW - resetW, resetY, resetW, resetH);
-                bool rHover = _resetSettingsRect.Contains(_lastMousePos);
-                Color rAccent = armed ? ACCENT_ERROR : TEXT_SECONDARY;
-                DrawPanel(sb, pixel, _resetSettingsRect.X, resetY, resetW, resetH, rHover || armed ? BG_LIGHT : BG_MEDIUM,
-                    rHover || armed ? ACCENT_ERROR : BORDER_SUBTLE, rHover || armed ? 2 : 1);
-                DrawText(sb, font, resetLabel, new Vector2(_resetSettingsRect.X + resetW / 2f - rSz.X / 2f, resetY + resetH / 2f - rSz.Y / 2f),
-                    (rHover ? Color.White : rAccent) * _fadeAlpha, resetFont);
-            }
-
-            var categorySettings = GetCategorySettings(_settingsCategory, settings);
-            DrawSettingsCategory(sb, font, pixel, uiScale, panelX, panelY, panelW, panelH, settings, categorySettings);
-
-            // Description box matching SettingsManager style
-            DrawPanel(sb, pixel, panelX, descY, panelW, descH, BG_DARK, BORDER_SUBTLE, 1, ACCENT_WARNING);
-
-            if (categorySettings.Count > 0)
-            {
-                int safeIdx = Math.Clamp(_settingsSelection, 0, categorySettings.Count - 1);
-                var activeSetting = categorySettings[safeIdx];
-                int hdrFont = FontPx(14, uiScale, 11, 20);
-                int descFont = FontPx(14, uiScale, 11, 19);
-
-                DrawText(sb, font, activeSetting.Label, new Vector2(panelX + Px(18, uiScale), descY + Px(10, uiScale)),
-                    ACCENT_WARNING * _fadeAlpha, hdrFont, shadow: true);
-
-                string wrappedDesc = WrapTextToWidth(font, activeSetting.Description, panelW - Px(36, uiScale), descFont);
-                DrawText(sb, font, wrappedDesc, new Vector2(panelX + Px(18, uiScale), descY + Px(32, uiScale)),
-                    TEXT_SECONDARY * _fadeAlpha, descFont);
-            }
-        }
-
-        private void DrawSettingsCategory(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int panelX, int panelY, int panelW, int panelH, MultiplayerSettings settings, List<SettingInfo> categorySettings)
-        {
-            int padTop = Px(16, uiScale, 10);
-            int settingY = panelY + padTop;
-            int settingH = Math.Clamp(Px(62, uiScale), 46, 80);
-            int settingMargin = Px(8, uiScale, 5);
-            int totalSettingH = settingH + settingMargin;
-
-            bool hasScroll = categorySettings.Count > MAX_SETTINGS_VISIBLE;
-            int rowPadX = Px(20, uiScale, 12);
-            int rowW = panelW - rowPadX * 2 - (hasScroll ? Px(18, uiScale, 12) : 0);
-            int rowX = panelX + rowPadX;
-
-            int startIdx = _settingsScrollOffset;
-            int endIdx = Math.Min(startIdx + MAX_SETTINGS_VISIBLE, categorySettings.Count);
-
-            for (int i = startIdx; i < endIdx; i++)
-            {
-                var setting = categorySettings[i];
-                bool selected = i == _settingsSelection;
-                int displayIndex = i - startIdx;
-                int currentY = settingY + displayIndex * totalSettingH;
-
-                if (currentY + settingH > panelY + panelH - Px(12, uiScale))
-                    break;
-
-                _clickableAreas.Add(new Rectangle(rowX, currentY, rowW, settingH));
-
-                Color? swatch = setting.Label == "Player Color" ? settings.GetPlayerColor() : null;
-                DrawSettingItem(sb, font, pixel, uiScale, rowX, currentY, rowW, settingH, setting, selected, swatch);
-            }
-
-            if (hasScroll)
-            {
-                DrawScrollBar(sb, pixel, rowX + rowW + Px(10, uiScale), settingY, panelH - padTop * 2, categorySettings.Count, MAX_SETTINGS_VISIBLE, _settingsScrollOffset, ACCENT_PRIMARY);
-            }
-        }
-        
-        private List<SettingInfo> GetCategorySettings(int category, MultiplayerSettings settings)
-        {
-            var list = new List<SettingInfo>();
-            
-            switch (category)
-            {
-                case 0: // User
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Discord",
-                        Value = AccountRowValue(),
-                        IsToggle = false,
-                        IsAdjustable = false,
-                        Description = AccountRowDescription()
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Player Color",
-                        Value = $"Hue: {settings.PlayerColorHue} deg",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Color hue (0-350 deg) of your name in rooms, chat, results and the leaderboard (saved with your account)."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "My Character (Local)",
-                        Value = GetEquippedCharacterLabel(settings.EquippedCharacter),
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Equip a custom character from mods/characters/ on your side during online matches (local visual skin & health icon; skipped in Chart-Only mode)."
-                    });
-                    break;
-                    
-                case 1: // Gameplay
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Show Opponent Notes",
-                        Value = settings.ShowOpponentNotes ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "Show or hide the opponent's notes. Same setting as Opponent's Arrows in the main Settings (HUD tab)."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Show Scores List",
-                        Value = settings.ShowOpponentScore ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "During online matches, show the small list of players and their live scores."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Scores List Side",
-                        Value = settings.ScoreListPosition == MultiplayerSettings.ScoreListSide.Right ? "Right" : "Left",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Side of the screen where the live scores list is drawn."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Show Connection Quality",
-                        Value = settings.ShowConnectionQuality ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "Display the live ping and connection quality overlay during multiplayer gameplay."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Opponent Notes Opacity",
-                        Value = $"{settings.GhostTransparency}%",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "How visible the opponent's notes are during online matches (0-100%), when Show Opponent Notes is on."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Teams: Rival Strumline",
-                        Value = settings.TeamsRivalStrumline == MultiplayerSettings.RivalStrumlineMode.Cpu ? "CPU" : "Real player",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "In Teams matches, the other side's strumline shows the presses of a player of the other team, or is played by the CPU."
-                    });
-                    break;
-                    
-                case 2: // Performance
-                    int realHz = (int)Math.Round(1f / settings.GetStateSyncIntervalSeconds());
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Network Update Rate",
-                        Value = $"{settings.UpdateRate} ({realHz} Hz)",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "How frequently score, combo, and health packets are sent to your opponent (Low=5Hz, Medium=10Hz, High=20Hz)."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Enable Interpolation",
-                        Value = settings.EnableInterpolation ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "Smoothly interpolate opponent health transitions between incoming network packets instead of snapping."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Skip osu! Videos",
-                        Value = settings.OsuSkipVideo ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "osu! songs you get from other players come without their background video: much smaller downloads. Songs you already have keep theirs."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Chart Only (No Sprites)",
-                        Value = settings.ChartOnlyMode ? "ON" : "OFF",
-                        IsToggle = true,
-                        IsAdjustable = true,
-                        Description = "Online FNF matches: only download and load charts + music (no sprites or stage). Much faster & prevents OOM on low-RAM / 32-bit phones."
-                    });
-                    break;
-                    
-                case 3: // Visual
-                    list.Add(new SettingInfo
-                    {
-                        Label = "HUD Opacity",
-                        Value = $"{settings.HudOpacity}%",
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Overall opacity (10-100%) for multiplayer HUD bars, names, and connection quality badge."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Connection Indicator",
-                        Value = settings.ConnectionIndicatorPosition.ToString(),
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Corner of the screen where the live ping indicator is displayed during gameplay and lobbies."
-                    });
-                    list.Add(new SettingInfo
-                    {
-                        Label = "Interface Mode",
-                        Value = settings.InterfaceMode.ToString(),
-                        IsToggle = false,
-                        IsAdjustable = true,
-                        Description = "Detail level of the ping indicator (Compact shows ping only; Full shows ping and quality tier)."
-                    });
-                    break;
-            }
-            
-            return list;
-        }
-        
-        private class SettingInfo
-        {
-            public string Label { get; set; } = "";
-            public string Value { get; set; } = "";
-            public bool IsToggle { get; set; }
-            public bool IsAdjustable { get; set; }
-            public string Description { get; set; } = "";
-        }
-        
-        private void DrawSettingItem(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int x, int y, int w, int h, SettingInfo setting, bool selected, Color? swatchColor)
-        {
-            bool focused = selected && _isSettingFocused;
-            if (setting.Label == "Username") Hit("username", new Rectangle(x, y, w, h)); // clicks here keep editing
-            Color bgColor = selected ? BG_LIGHT : BG_DARK;
-            Color borderColor = focused ? ACCENT_WARNING : (selected ? ACCENT_PRIMARY : BORDER_SUBTLE);
-            Color? stripe = focused ? ACCENT_WARNING : (selected ? ACCENT_PRIMARY : null);
-
-            DrawPanel(sb, pixel, x, y, w, h, bgColor, borderColor, focused ? 2 : 1, stripe);
-
-            string label = setting.Label;
-            string value = setting.Value;
-
-            int labelFont = FontPx(17, uiScale, 12, 24);
-            int valueFont = FontPx(16, uiScale, 12, 22);
-
-            Vector2 labelSize = MeasureText(font, label, labelFont);
-            Vector2 labelPos = new Vector2(x + Px(20, uiScale), y + h / 2f - labelSize.Y / 2f);
-            Color labelColor = focused ? ACCENT_WARNING : (selected ? Color.White : TEXT_PRIMARY);
-            DrawText(sb, font, label, labelPos, labelColor * _fadeAlpha, labelFont, shadow: selected);
-
-            Color valueColor = focused ? ACCENT_WARNING : (selected ? ACCENT_SECONDARY : TEXT_SECONDARY);
-            if (setting.IsToggle)
-                valueColor = value == "ON" ? ACCENT_SUCCESS : ACCENT_ERROR;
-            else if (setting.Label == "Username" && _isEditingText)
-                valueColor = ACCENT_WARNING;
-
-            Vector2 valueSize = MeasureText(font, value, valueFont);
-
-            if (setting.IsAdjustable)
-            {
-                int arrowBtnW = Px(28, uiScale, 22);
-                int arrowBtnH = Math.Min(h - Px(14, uiScale), Px(34, uiScale, 24));
-                int arrowBtnY = y + (h - arrowBtnH) / 2;
-                int rightPad = Px(16, uiScale);
-
-                int rightBtnX = x + w - rightPad - arrowBtnW;
-                int valueGap = Px(12, uiScale);
-                int valueW = Math.Max(Px(68, uiScale), (int)MathF.Ceiling(valueSize.X) + Px(20, uiScale));
-                int valueBoxX = rightBtnX - valueGap - valueW;
-                int leftBtnX = valueBoxX - valueGap - arrowBtnW;
-
-                var leftRect = new Rectangle(leftBtnX - 4, y, arrowBtnW + 8, h);
-                var rightRect = new Rectangle(rightBtnX - 4, y, arrowBtnW + 8, h);
-                _leftArrowAreas.Add(leftRect);
-                _rightArrowAreas.Add(rightRect);
-
-                // Optional color preview swatch positioned cleanly left of stepper arrows
-                if (swatchColor.HasValue)
-                {
-                    int swatchW = Px(38, uiScale, 24);
-                    int swatchH = Math.Min(h - Px(18, uiScale), Px(28, uiScale, 18));
-                    int swatchX = leftBtnX - Px(16, uiScale) - swatchW;
-                    int swatchY = y + (h - swatchH) / 2;
-                    sb.Draw(pixel, new Rectangle(swatchX, swatchY, swatchW, swatchH), swatchColor.Value * _fadeAlpha);
-                    DrawBorder(sb, pixel, swatchX, swatchY, swatchW, swatchH, Color.White * (0.55f * _fadeAlpha), 1);
-                }
-
-                bool leftHovered = leftRect.Contains(_lastMousePos);
-                bool rightHovered = rightRect.Contains(_lastMousePos);
-                Color arrowColorL = (focused || leftHovered) ? ACCENT_WARNING : (selected ? ACCENT_PRIMARY : TEXT_SECONDARY);
-                Color arrowColorR = (focused || rightHovered) ? ACCENT_WARNING : (selected ? ACCENT_PRIMARY : TEXT_SECONDARY);
-
-                // Stepper pills
-                sb.Draw(pixel, new Rectangle(leftBtnX, arrowBtnY, arrowBtnW, arrowBtnH), (leftHovered ? BG_LIGHT : BG_MEDIUM) * _fadeAlpha);
-                DrawBorder(sb, pixel, leftBtnX, arrowBtnY, arrowBtnW, arrowBtnH, arrowColorL * (0.5f * _fadeAlpha), 1);
-                Vector2 lSz = MeasureText(font, "<", valueFont);
-                DrawText(sb, font, "<", new Vector2(leftBtnX + (arrowBtnW - lSz.X) / 2f, arrowBtnY + (arrowBtnH - lSz.Y) / 2f), arrowColorL * _fadeAlpha, valueFont);
-
-                // Value pill
-                if (setting.IsToggle)
-                {
-                    Color pillAccent = value == "ON" ? ACCENT_SUCCESS : ACCENT_ERROR;
-                    sb.Draw(pixel, new Rectangle(valueBoxX, arrowBtnY, valueW, arrowBtnH), pillAccent * ((value == "ON" ? 0.22f : 0.14f) * _fadeAlpha));
-                    DrawBorder(sb, pixel, valueBoxX, arrowBtnY, valueW, arrowBtnH, pillAccent * (0.65f * _fadeAlpha), 1);
-                }
-                else
-                {
-                    sb.Draw(pixel, new Rectangle(valueBoxX, arrowBtnY, valueW, arrowBtnH), new Color(12, 12, 22) * (0.75f * _fadeAlpha));
-                    DrawBorder(sb, pixel, valueBoxX, arrowBtnY, valueW, arrowBtnH, (focused ? ACCENT_WARNING : BORDER_SUBTLE) * _fadeAlpha, 1);
-                }
-                DrawText(sb, font, value, new Vector2(valueBoxX + (valueW - valueSize.X) / 2f, arrowBtnY + (arrowBtnH - valueSize.Y) / 2f), valueColor * _fadeAlpha, valueFont);
-
-                sb.Draw(pixel, new Rectangle(rightBtnX, arrowBtnY, arrowBtnW, arrowBtnH), (rightHovered ? BG_LIGHT : BG_MEDIUM) * _fadeAlpha);
-                DrawBorder(sb, pixel, rightBtnX, arrowBtnY, arrowBtnW, arrowBtnH, arrowColorR * (0.5f * _fadeAlpha), 1);
-                Vector2 rSz = MeasureText(font, ">", valueFont);
-                DrawText(sb, font, ">", new Vector2(rightBtnX + (arrowBtnW - rSz.X) / 2f, arrowBtnY + (arrowBtnH - rSz.Y) / 2f), arrowColorR * _fadeAlpha, valueFont);
-            }
-            else
-            {
-                _leftArrowAreas.Add(Rectangle.Empty);
-                _rightArrowAreas.Add(Rectangle.Empty);
-
-                int rightPad = Px(16, uiScale);
-                int boxH = Math.Min(h - Px(14, uiScale), Px(36, uiScale, 26));
-                int boxW = Math.Max(Px(160, uiScale), (int)MathF.Ceiling(valueSize.X) + Px(28, uiScale));
-                int boxX = x + w - rightPad - boxW;
-                int boxY = y + (h - boxH) / 2;
-                bool editingUsername = setting.Label == "Username" && _isEditingText;
-
-                sb.Draw(pixel, new Rectangle(boxX, boxY, boxW, boxH), (editingUsername ? new Color(28, 26, 44) : new Color(12, 12, 22)) * _fadeAlpha);
-                DrawBorder(sb, pixel, boxX, boxY, boxW, boxH, (editingUsername ? ACCENT_WARNING : (selected ? ACCENT_PRIMARY * 0.7f : BORDER_SUBTLE)) * _fadeAlpha, editingUsername ? 2 : 1);
-                DrawText(sb, font, value, new Vector2(boxX + (boxW - valueSize.X) / 2f, boxY + (boxH - valueSize.Y) / 2f), valueColor * _fadeAlpha, valueFont);
-            }
         }
         
         /// <summary>
@@ -2731,7 +1826,6 @@ namespace FunkyMakerPlayer.Multiplayer
             if (_inputCooldown > 0f) return;
 
             // A player's profile (TOP PLAYERS) or a match's standings (RECENT MATCHES) takes all input while open.
-            if (UpdateProfilePopup(kb, mouse)) return;
             if (UpdateMatchDetail(kb, mouse)) return;
 
             // Back via ESC button or key
@@ -2854,12 +1948,12 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DrawLeaderboardModern(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, int screenHeight)
         {
             float uiScale = GetUiScale(screenWidth, screenHeight);
-            DrawBackButton(sb, font, pixel, screenWidth, uiScale, FunkyMakerPlayer.UI.PointerInput.BackLabel);
+            DrawTopBar(sb, font, pixel, screenWidth, uiScale, FunkyMakerPlayer.UI.PointerInput.BackLabel);
 
-            // Top-right Sync / Status button (works both via SignalR when connected and HTTP before connecting)
+            // Sync / Status button, left of ≡ (works both via SignalR when connected and HTTP before connecting)
             int gap = Px(10, uiScale, 6);
-            int topY = _backButtonRect != Rectangle.Empty ? _backButtonRect.Y : Px(18, uiScale, 10);
-            int rightAnchor = _backButtonRect != Rectangle.Empty ? _backButtonRect.Left - gap : screenWidth - Px(24, uiScale, 12);
+            int topY = _menuButtonRect.Y;
+            int rightAnchor = _menuButtonRect.Left - gap;
             {
                 string syncLabel = _leaderboardSyncInFlight
                     ? "Refreshing..."
@@ -2870,12 +1964,12 @@ namespace FunkyMakerPlayer.Multiplayer
                 int syncFont = FontPx(13, uiScale, 10, 19);
                 Vector2 sSz = MeasureText(font, syncLabel, syncFont);
                 int syncW = Math.Max(Px(140, uiScale), (int)MathF.Ceiling(sSz.X) + Px(26, uiScale));
-                int syncH = Px(34, uiScale, 28);
+                int syncH = _menuButtonRect.Height;
                 int syncX = rightAnchor - syncW;
-                if (syncX < screenWidth / 2 + Px(150, uiScale) && _backButtonRect != Rectangle.Empty)
+                if (syncX < screenWidth / 2 + Px(150, uiScale))
                 {
-                    syncX = _backButtonRect.Right - syncW;
-                    topY = _backButtonRect.Bottom + Px(6, uiScale);
+                    syncX = _menuButtonRect.Right - syncW;
+                    topY = _menuButtonRect.Bottom + Px(6, uiScale);
                 }
                 _refreshButtonRect = new Rectangle(syncX, topY, syncW, syncH);
                 bool syncHovered = _refreshButtonRect.Contains(_lastMousePos);
@@ -2953,8 +2047,7 @@ namespace FunkyMakerPlayer.Multiplayer
 
             if (_matchDetail != null)
                 DrawMatchDetail(sb, font, pixel, uiScale, screenWidth, screenHeight, _matchDetail);
-            if (_profile != null)
-                DrawProfilePopup(sb, font, pixel, uiScale, screenWidth, screenHeight);
+
         }
 
         /// <summary>

@@ -278,6 +278,7 @@ Notes:
 │   ├── ModsHelpScreen.cs        Android mod-folder help overlay
 │   ├── Managers/
 │   │   ├── SettingsManager.cs   data-driven tabbed settings UI/logic (§10.3)
+│   │   ├── SettingsManager.Online.cs  ONLINE SETTINGS: the same screen in online mode (§12.2)
 │   │   ├── CameraManager.cs     camera matrix, beat zoom, shake
 │   │   ├── TweenManager.cs      transform tween helper
 │   │   ├── ParticleManager.cs   particle helper
@@ -312,7 +313,8 @@ Notes:
 │   │   ├── NetworkPackets.cs    ping, official level list, leaderboard / history DTOs
 │   │   ├── MultiplayerMenu.cs   online menu core + settings + leaderboard (partial, §12.2)
 │   │   ├── MultiplayerMenu.MatchHistory.cs  leaderboard RECENT MATCHES cards + match detail popup (§12.2)
-│   │   ├── MultiplayerMenu.Hub.cs     online hub (MainMenu state): tiles, auto-connect, ≡ menu, player card (§12.2)
+│   │   ├── MultiplayerMenu.Hub.cs     online hub (MainMenu state): tiles, auto-connect, player card (§12.2)
+│   │   ├── MultiplayerMenu.Sidebar.cs shared top bar (BACK / ≡) + the ≡ sidebar (§12.2)
 │   │   ├── MultiplayerMenu.Profile.cs player profile popup (§12.2)
 │   │   ├── MultiplayerMenu.Rooms.cs / .RoomBrowser.cs / .RoomSettings.cs / .WaitingRoom.cs /
 │   │   │   .SongSelect.cs      room screens (§12.2)
@@ -2057,13 +2059,12 @@ Zoom, Extended Camera, Camera Follow Player, Bilinear Filter, Arrow Effect Inten
 sliders and unused online fields. `NoteRenderer.Autoplay` is now `NoteRenderer.Botplay`.
 Master Volume scales every sound, Chart Editor music / hitsounds / metronome included.
 
-Online settings overlay (`MultiplayerMenu`, 4 categories): "Show Opponent Notes" is the same
-setting as Opponent's Arrows (`MultiplayerSettings.ShowOpponentNotes` is a `[JsonIgnore]`
-pass-through to `!Game1.HideOpponentStrumline`, saved in settings.json). "Opponent Notes
-Opacity" = `GhostTransparency` (also in the main Settings, HUD tab). Category tabs are
-clickable or Left/Right. **RESET TO DEFAULTS** button (right-aligned under the list): the first
-click arms it for 3 s ("CLICK AGAIN TO RESET EVERYTHING"), the second calls
-`MultiplayerSettings.ResetToDefaults()` and saves both files. The old R key is gone.
+Online settings (ONLINE SETTINGS, §12.2: this screen in online mode, `SettingsManager.Online.cs`):
+MATCHES → Opponent's Arrows is the same setting as HUD → Opponent's Arrows
+(`MultiplayerSettings.ShowOpponentNotes` is a `[JsonIgnore]` pass-through to
+`!Game1.HideOpponentStrumline`, saved in settings.json), and Opponent Opacity = `GhostTransparency`
+(also in the HUD tab). CONNECTION → Reset Online Settings (select twice within 4 s) calls
+`MultiplayerSettings.ResetToDefaults()` and saves both files.
 
 #### Rebindable hotkeys (fork, `Controls.cs`)
 
@@ -2935,26 +2936,50 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
 ### 12.2 Menus (`MultiplayerMenu*.cs`)
 
 States: `MainMenu` (the hub) → `Connecting` → `RoomBrowser` → `RoomSettings` (create / edit / view) →
-`WaitingRoom` ↔ `SongSelect`; plus `Settings`, `Leaderboard`.
+`WaitingRoom` ↔ `SongSelect`; plus `Leaderboard`. (The `Settings` state is gone since 2026-12-23: see
+ONLINE SETTINGS below.)
+- **Top bar + sidebar** (`.Sidebar.cs`, 2026-12-23, owner's request: every screen the same): BACK top
+  left (`DrawBackButton`, as tall as ≡; the hub has the identity chip there instead), the title in the
+  middle (`DrawScreenHeader`, truncated between the two), ≡ top right (`DrawTopBar` /
+  `MenuButtonRect`, same size and place everywhere; Leaderboard puts Refresh left of it). The old
+  "Settings" pills (waiting room, old settings screen) and the hub's dropdown are gone. ≡ (click on any
+  screen; on the hub also arrows + ENTER) opens a sidebar that slides in from the right: you (picture,
+  name), MY PROFILE (guests: LOG IN WITH DISCORD), ONLINE SETTINGS, GAME SETTINGS, LEAVE ROOM (waiting
+  room / room settings), EXIT ONLINE, and the connection + ping at the bottom. UP / DOWN / ENTER,
+  ESC or a click outside closes. No new hotkey (owner's rule: ≡ is a button). Song select is the
+  Freeplay screen and keeps its own buttons. The profile popup and the sidebar are now updated and
+  drawn by `UpdateCore` / `Draw` for every screen.
+- **ONLINE SETTINGS** (`Managers/SettingsManager.Online.cs`, 2026-12-23, replaces the online menu's
+  own 4-category settings screen): the game's settings screen (`SettingsManager`: rows, search,
+  mouse, touch, descriptions, locked dependent rows) opened with `Open(online: true)` from the
+  sidebar (`MultiplayerMenu.SettingsRequest`, consumed by Game1; GAME SETTINGS = `Open(false)`).
+  Online mode: cyan accent, navy opaque background, title ONLINE SETTINGS, its own tabs (search only
+  covers them); closing returns the screen to game mode (`OnClosed`). Tabs: ACCOUNT (Discord Account:
+  log in / select twice to log out; Name Color hue ±10; My Character), MATCHES (Opponent's Arrows =
+  the HUD setting, Opponent Opacity; Teams: Rival Strumline; Live Scores List + Side; Chart Only;
+  Skip osu! Videos), CONNECTION (Ping Indicator + Corner + Detail; Reset Online Settings, select
+  twice). Dropped from the UI: Network Update Rate, Interpolation, HUD Opacity (the last two were not
+  used by anything; Reset puts all three back to default). Changes go through
+  `IOnlineSettingsHost.ApplyOnlineSettings` (`MultiplayerMenu`: save, ping indicator, profile to the
+  server for name colour / osu! videos).
 - **Hub** (`.Hub.cs`, 2026-12-23, owner's redesign, see memory "online menu redesign"; structure
   inspired by a console maker game's online menu, own look): tiles ROOMS (teal) and LEADERBOARDS
   (purple) on top, an "ONLINE" title with the connection status between the rows, then three locked
   "???" tiles (future Online Levels / Weekly Challenge / Marathon; activating one shows the
   "Coming soon" toast). Right = player card (avatar, name, rank / ELO, W/D/L, win rate; guests:
-  "Log in with Discord"); top left = identity chip, top right = ≡ menu (ONLINE SETTINGS / GAME
-  SETTINGS / EXIT ONLINE). Arrows move by a neighbour table (`HubNeighbour`), ENTER / click
+  "Log in with Discord"); top left = identity chip, top right = ≡ (the sidebar). Arrows move by a neighbour table (`HubNeighbour`), ENTER / click
   activates, ESC leaves online. **Auto-connect:** the hub starts one background connection per
   visit (`StartConnection`, no Connecting screen); "Offline · Click to retry" retries. ROOMS opens
   the browser when connected, else the old Connecting screen (`ConnectToServer`). While on the hub
   connection errors are silent; a disconnect only toasts and returns to the hub from room screens.
   The old Connect / Leaderboard / Settings / Back list is gone (`UpdateMainMenu` /
   `DrawMainMenuModern` now live in `.Hub.cs`).
-- **Player profile** (`.Profile.cs`): popup over the hub or the leaderboard, opened from the hub card
-  (own) and from TOP PLAYERS rows (ENTER / click). Header (avatar, name, RANK / ELO pills, last
+- **Player profile** (`.Profile.cs`): popup over any online screen, opened from the hub card and the
+  sidebar's MY PROFILE (own) and from TOP PLAYERS rows (ENTER / click). Header (avatar, name, RANK / ELO pills, last
   played), 6 stat tiles (matches, win rate, W/D/L, best score, best combo, best accuracy) and up to 5
   recent matches (mode, level, place, ELO ±, time ago) from `LeaderboardManager`; height fits the
   content. ESC / ENTER / SPACE / click closes.
-- **Room browser** (`.RoomBrowser.cs`): header ROOMS; left sidebar = CREATE ROOM (C), search box
+- **Room browser** (`.RoomBrowser.cs`): header ROOMS (no identity chip since 2026-12-23: BACK is there); left panel = CREATE ROOM (C), search box
   (F), "Hide password rooms" (H), Refresh (R); list on the right. ESC returns to the hub and keeps the
   connection (it used to disconnect); cards with OPEN / PASSWORD, name, mode, host, song being played (+ stars), a square
   per player (hover = name), players / max. Password prompt overlay. Polls `ListRooms` every 3 s.
@@ -4308,8 +4333,8 @@ true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | onlin
 folderaccess | notice | level | play | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `play` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
 `play` also starts the song by itself on the loading screen, with no pause;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
-`create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), `hubmenu`
-(hub ≡ menu open), `profile` (own profile over the hub), `topprofile` (first TOP PLAYERS profile), and
+`create`, `browser`, `top`, `recent`, `stats`, `detail` (first recent match), `sidebar`
+(≡ sidebar open over the hub), `settings` / `settings-matches` / `settings-connection` (ONLINE SETTINGS on that tab), `profile` (own profile over the hub), `topprofile` (first TOP PLAYERS profile), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,
 `RoomClient.Dev.cs`, so those screens can be checked without the server; `notice` shows the
 `NoticeWindow`; `arrows:<mode>` opens the ADD ARROWS creator, `ArrowsMenu.DevOpen`: `xml…` / `fmm…` /

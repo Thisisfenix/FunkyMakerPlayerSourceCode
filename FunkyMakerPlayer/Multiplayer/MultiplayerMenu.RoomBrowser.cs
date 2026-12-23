@@ -186,7 +186,6 @@ namespace FunkyMakerPlayer.Multiplayer
             float uiScale = GetUiScale(sw, sh);
             int headerBottom = DrawScreenHeader(sb, font, pixel, sw, uiScale, "ROOMS",
                 "Join a room, or create your own", HUB_ROOMS, FunkyMakerPlayer.UI.PointerInput.BackLabel);
-            DrawPlayerIdentityChip(sb, font, pixel, Px(24, uiScale, 12), Px(18, uiScale, 10), uiScale);
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, uiScale,
                 "UP/DOWN: Select  |  ENTER: Join  |  ESC: Back");
 

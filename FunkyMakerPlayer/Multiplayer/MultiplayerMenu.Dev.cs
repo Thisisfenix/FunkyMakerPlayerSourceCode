@@ -13,7 +13,9 @@ namespace FunkyMakerPlayer.Multiplayer
             {
                 case "create": OpenRoomSettings(RoomSettingsMode.Create); break;
                 case "browser": TransitionToState(MenuState.RoomBrowser); break;
-                case "settings": TransitionToState(MenuState.Settings); break;
+                case "settings": SettingsRequest = true; break;
+                case "settings-matches": SettingsRequest = true; SettingsRequestTab = 1; break;
+                case "settings-connection": SettingsRequest = true; SettingsRequestTab = 2; break;
                 case "top": _leaderboardTab = 0; TransitionToState(MenuState.Leaderboard); break;
                 case "recent": _leaderboardTab = 1; TransitionToState(MenuState.Leaderboard); break;
                 case "stats": _leaderboardTab = 2; TransitionToState(MenuState.Leaderboard); break;
@@ -25,7 +27,7 @@ namespace FunkyMakerPlayer.Multiplayer
                     OpenLoginDialog();
                     break;
                 case "songs": Room.DevFill(songSelect: true); EnterWaitingRoom(); _awaitingRoomState = 0f; OpenSongSelect(); break;
-                case "hubmenu": _hubMenuOpen = true; break;
+                case "sidebar": OpenSidebar(); _sidebarAnim = 1f; _inputCooldown = 0f; break;
                 case "profile": OpenOwnProfile(); break;
                 case "topprofile":
                     _leaderboardTab = 0;
