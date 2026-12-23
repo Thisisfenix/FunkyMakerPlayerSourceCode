@@ -1472,6 +1472,26 @@ Editor stage preview); `Game1` delegates to it.
       follows live `NoteRenderer.PlayerKeys` instead of hardcoded `D/F/J/K`.
     - `NoteRenderer.UpdatePlayer` now reads `prevMask` from `WasLaneDown` (`_touchControls.WasLaneDown(lane)`)
       instead of `IsKeyDown(prevKb, ...)` (which previously OR'd the *current* frame's touch state).
+- **Modern Input** (fork, Android, 2026-12-23; Settings → GAMEPLAY → Input, `Game1.ModernTouchInput`,
+  saved as `ModernTouchInput`, default off; FNF Mobile style):
+  - Layout (`NoteRenderer.ModernLayout`, set by Game1 each frame; `ModernRole` = `HudRole` 0 / 1):
+    player arrows big (×0.94) at the bottom centre (85.7 % height), 1.45 lanes apart with a 0.6 pitch gap
+    between down and up; opponent arrows small (×0.5, scrolling at that size) in the top-left corner
+    (9.3 %), always upscroll (`OwnDownscroll`; `Downscroll` is per strumline while it draws,
+    `_drawDownscroll`, and the saved value is `DownscrollSetting`). Constants measured from Funky Maker
+    Mobile at 1280×720 (`MODERN_*`). HUD Editor strumline offsets / scales are ignored; stage strumlines
+    still take the opponent over.
+  - Downscroll is forced ON and Middlescroll OFF: both rows are locked in the settings
+    (`LockedByModernInput`). The saved Middlescroll is kept but placement reads
+    `NoteRenderer.MidlescrollActive` (= `Midlescroll && !ModernLayout`); turning Modern Input on / off
+    mid-song calls `RepositionStrumlines`.
+  - Touch (`TouchControls.SetLaneColumns`, from `NoteRenderer.LaneCenters` mapped through the
+    letterbox): a full-height column 1.45 arrow pitches wide around each player arrow; overlaps go to
+    the nearest arrow, touches outside every column press nothing (`LaneFromX` = −1). A finger on an
+    active hold stays on its lane; otherwise sliding into another column presses that arrow.
+  - The song title stays in its usual top-left place, over the opponent's arrows (owner's choice:
+    moving it right of them was tried and rejected, 2026-12-23).
+  - Desktop preview: `FMP_MODERN_INPUT=1` / `=cols` (dev harness). Not yet tested on a phone.
 - `HideExtraStrumlines`, `HideOpponentStrumline`, `NoteRenderer.ShowStrumlines`
   (master toggle) and `NoteRenderer.HidePlayerStrumline` (hides visuals, input
   still works) are settings. Splashes only show when the strumline is visible.
@@ -4300,7 +4320,8 @@ V-Slice = `notes`, `noteStrumline`, `NOTE_hold_assets` and the NoteStyle JSON), 
 CREATE, e.g. `FMP_OPEN=arrows:xmlpsychdemo`; the harness splits `FMP_OPEN` on `:`, so a path cannot go
 in it; `arrows:skin=<name>[+edit][+props][+nearest][+name=<new>][+save][+delete][+deleteyes][+close]` selects an
 installed skin and runs those steps in order: **`save` / `deleteyes` change the real notestyles folder**, so use copies),
-`FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
+`FMP_MODERN_INPUT=1` (Android's Modern Input layout on desktop; `=cols` also draws the
+four touch columns as if all were pressed), `FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
 (save the window as a PNG after that many seconds and quit), or `FMP_SHOT_AT=2,4.1,6` with `FMP_SHOT`
 (one shot each time playback reaches those seconds, in that order, `out_2.png`…, then quit; the game does not
 auto-pause without focus then, so it works when launched from a terminal; use with `FMP_OPEN=play`),

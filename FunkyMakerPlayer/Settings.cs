@@ -120,6 +120,9 @@ public static class Settings
 
         /// <summary>(fork) On-screen menu buttons (android only): 0 = Auto, 1 = On, 2 = Off.</summary>
         public int   MenuButtonsMode         { get; set; } = 0;
+
+        /// <summary>(fork) Modern Input (android only): touch columns around your arrows, like FNF Mobile. Default off.</summary>
+        public bool  ModernTouchInput        { get; set; } = false;
         
         /// <summary>
         /// Selected Arrow Effect: 0=Random, 1=WhiteGlow, 2=BounceVertical, 3=Spin360, 4=BounceHorizontal, 5=Dizzy
@@ -205,6 +208,7 @@ public static class Settings
             Game1.HideTouchHitboxColors        = d.HideTouchHitboxColors;
             Game1.TouchHitboxOpacity           = Math.Clamp(d.TouchHitboxOpacity, 0f, 1f);
             Game1.MenuButtonsMode              = Math.Clamp(d.MenuButtonsMode, 0, 2);
+            Game1.ModernTouchInput             = d.ModernTouchInput;
             
             // Load key bindings
             if (d.PlayerKeyBindings != null && d.PlayerKeyBindings.Length == 4)
@@ -238,7 +242,7 @@ public static class Settings
             var d = new Data
             {
                 Botplay          = NoteRenderer.Botplay,
-                Downscroll       = NoteRenderer.Downscroll,
+                Downscroll       = NoteRenderer.DownscrollSetting,
                 VSync            = vsync,
                 ScrollMultiplier = NoteRenderer.ScrollMultiplier,
                 Midlescroll      = NoteRenderer.Midlescroll,
@@ -278,6 +282,7 @@ public static class Settings
                 HideTouchHitboxColors = Game1.HideTouchHitboxColors,
                 TouchHitboxOpacity = Game1.TouchHitboxOpacity,
                 MenuButtonsMode = Game1.MenuButtonsMode,
+                ModernTouchInput = Game1.ModernTouchInput,
                 PlayerKeyBindings = new string[]
                 {
                     NoteRenderer.PlayerKeys[0].ToString(),

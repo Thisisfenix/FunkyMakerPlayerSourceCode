@@ -44,7 +44,7 @@ public class NoteRenderer
     private const float STRUM_Y_UP   = 0.15f;  // upscroll:   receptor near TOP
     private const float STRUM_Y_DOWN = 0.85f;  // downscroll: receptor near BOTTOM
 
-    private static readonly Color[] LaneColors =
+    internal static readonly Color[] LaneColors =
     {
         new Color(0xC2, 0x4B, 0x99),
         new Color(0x00, 0xFF, 0xFF),
@@ -54,7 +54,24 @@ public class NoteRenderer
 
     // ── Global options ───────────────────────────────────────────────────────
     public static bool  Botplay         = false;  // Changed to false - players must press notes manually
-    public static bool  Downscroll       = false;
+    /// <summary>The saved Downscroll setting (Settings → GAMEPLAY).</summary>
+    public static bool  DownscrollSetting = false;
+    /// <summary>
+    /// (fork) Android Modern Input layout (FNF Mobile style), set by Game1: the player's arrows are
+    /// big at the bottom centre with a gap between down and up, the opponent's small at the top left.
+    /// Forces downscroll for the player and the HUD; the opponent strumline scrolls up.
+    /// </summary>
+    public static bool  ModernLayout      = false;
+    private static bool? _drawDownscroll;  // this strumline's direction while it is being drawn
+    /// <summary>
+    /// The effective scroll direction (the setting, or forced by <see cref="ModernLayout"/>; while a
+    /// strumline draws, its own). Writing it changes <see cref="DownscrollSetting"/>.
+    /// </summary>
+    public static bool  Downscroll
+    {
+        get => _drawDownscroll ?? (DownscrollSetting || ModernLayout);
+        set => DownscrollSetting = value;
+    }
     /// <summary>
     /// Centers the player strumline in the middle of the screen (hides opponent strumline).
     /// </summary>
@@ -331,14 +348,41 @@ public class NoteRenderer
 
     private float ScreenH => _rtHeight;
     private float ScreenW => _rtWidth;
-    private float StrumY  => _customStrumY >= 0 ? _customStrumY : ScreenH * (Downscroll ? STRUM_Y_DOWN : STRUM_Y_UP);
+    private float StrumY  => _customStrumY >= 0 ? _customStrumY
+                           : ModernRole == 0 ? ScreenH * MODERN_PLAYER_Y
+                           : ModernRole == 1 ? ScreenH * MODERN_OPP_Y
+                           : ScreenH * (Downscroll ? STRUM_Y_DOWN : STRUM_Y_UP);
+
+    // ── Modern Input layout (fork, Android; measured from Funky Maker Mobile at 1280×720) ──
+    private const float MODERN_PLAYER_Y     = 0.857f; // receptor centre, fraction of the screen height
+    private const float MODERN_PLAYER_SCALE = 0.94f;  // arrow size × default
+    private const float MODERN_PLAYER_PITCH = 1.45f;  // centre-to-centre distance × default lane width
+    private const float MODERN_PLAYER_GAP   = 0.6f;   // extra space between down and up, in pitches
+    private const float MODERN_OPP_Y        = 0.093f;
+    private const float MODERN_OPP_SCALE    = 0.5f;
+    private const float MODERN_OPP_PITCH    = 0.56f;
+    private const float MODERN_OPP_LEFT     = 48f;    // left edge of the opponent's arrows (1280 px)
+
+    /// <summary>
+    /// Middlescroll as it applies now: the Modern layout places the arrows itself, so the saved
+    /// <see cref="Midlescroll"/> is kept (it comes back when Modern Input is turned off) but not used.
+    /// </summary>
+    public static bool MidlescrollActive => Midlescroll && !ModernLayout;
+
+    /// <summary>Modern layout role: 0 = player, 1 = opponent, -1 = normal placement.</summary>
+    private int ModernRole => ModernLayout ? HudRole : -1;
+
+    /// <summary>This strumline's scroll direction (the Modern layout's opponent always scrolls up).</summary>
+    private bool OwnDownscroll => ModernRole == 1 ? false : Downscroll;
     // Scale factor relative to base 1280×720
     private float ScaleX  => ScreenW / 1280f;
     private float ScaleY  => ScreenH / 720f;
     // Effective scroll speed including visual multiplier and screen scale
     // × NoteScale: smaller strumlines (stage ones) scroll proportionally slower, so notes take the
     // same time per note size as on a full-size strumline (HUD strumlines have NoteScale 1)
-    private float EffSpeed => _scrollSpeed * ScrollMultiplier * ScaleY * NoteScale;
+    // The Modern layout's small opponent strumline likewise scrolls at its arrow size.
+    private float EffSpeed => _scrollSpeed * ScrollMultiplier * ScaleY * NoteScale *
+                              (ModernRole == 1 ? MODERN_OPP_SCALE : 1f);
 
     /// <summary>
     /// Fork (osu! songs): variable scroll speed (SV). Null = constant speed. Notes are drawn by
@@ -363,6 +407,7 @@ public class NoteRenderer
     {
         get
         {
+            if (ModernRole >= 0) return Vector2.Zero;  // fixed Modern layout
             var hud = HudSettings.Instance;
             var o = HudRole == 0 ? hud.PlayerStrumlineOffset : HudRole == 1 ? hud.OpponentStrumlineOffset : null;
             return o == null ? Vector2.Zero : new Vector2(o.X * ScaleX, o.Y * ScaleY);
@@ -374,6 +419,8 @@ public class NoteRenderer
     {
         get
         {
+            if (ModernRole == 0) return MODERN_PLAYER_SCALE;
+            if (ModernRole == 1) return MODERN_OPP_SCALE;
             var hud = HudSettings.Instance;
             float s = HudRole == 0 ? hud.PlayerStrumlineScale : HudRole == 1 ? hud.OpponentStrumlineScale : 1f;
             return s > 0f ? s : 1f;
@@ -387,6 +434,18 @@ public class NoteRenderer
     /// </summary>
     private float LaneLeftX(int lane, float sx0, float laneW, float hudOffsetX)
     {
+        if (ModernRole == 0)
+        {
+            // Centred, two pairs with a gap between down and up (arrows spaced wider than they are)
+            float pitch = LANE_WIDTH * sx0 * MODERN_PLAYER_PITCH;
+            float off = (lane - 1.5f) * pitch + (lane < 2 ? -1f : 1f) * pitch * MODERN_PLAYER_GAP / 2f;
+            return ScreenW / 2f + off - laneW / 2f;
+        }
+        if (ModernRole == 1)
+        {
+            float pitch = LANE_WIDTH * sx0 * MODERN_OPP_PITCH;
+            return MODERN_OPP_LEFT * ScaleX + (lane + 0.5f) * pitch - laneW / 2f;
+        }
         bool second = _xOffsetSplit >= 0f && lane >= 2;
         int groupLanes = _xOffsetSplit >= 0f ? 2 : LANE_COUNT;
         float groupStart = (second ? _xOffsetSplit : _xOffset) * sx0;
@@ -435,6 +494,21 @@ public class NoteRenderer
         }
         float margin = laneW * 0.08f;
         return (left - margin, right + margin);
+    }
+
+    /// <summary>
+    /// (fork) Centre X of each lane's receptor and the lane width, in render-target pixels
+    /// (Android Modern Input puts a touch column around each receptor). In the Modern layout the
+    /// returned width is the distance between arrows, which is wider than the arrows.
+    /// </summary>
+    public float LaneCenters(float[] centers)
+    {
+        float sx0 = ScaleX * NoteScale;
+        float laneW = LANE_WIDTH * sx0 * HudStrumScale;
+        float hudOffsetX = HudOffsetPx.X;
+        for (int lane = 0; lane < LANE_COUNT && lane < centers.Length; lane++)
+            centers[lane] = LaneLeftX(lane, sx0, laneW, hudOffsetX) + laneW / 2f;
+        return ModernRole == 0 ? LANE_WIDTH * sx0 * MODERN_PLAYER_PITCH : laneW;
     }
 
     /// <summary>No beat-synced arrow effects (bounces, hold pulse) on this strumline (stage strumlines).</summary>
@@ -1315,6 +1389,15 @@ public class NoteRenderer
 
     // ── Draw ─────────────────────────────────────────────────────────────────
     public void Draw(SpriteBatch sb, float songTime, SpriteFont? font)
+    {
+        // Everything drawn below (note style renderers included) reads this strumline's direction
+        bool? prev = _drawDownscroll;
+        _drawDownscroll = OwnDownscroll;
+        try { DrawStrumline(sb, songTime, font); }
+        finally { _drawDownscroll = prev; }
+    }
+
+    private void DrawStrumline(SpriteBatch sb, float songTime, SpriteFont? font)
     {
         _font = font;
         _currentSongTime = songTime; // Store for yellow arrow detection & effects

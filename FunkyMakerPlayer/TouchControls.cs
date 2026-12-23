@@ -57,6 +57,42 @@ public class TouchControls
     /// so slight thumb drift across invisible lane borders never cancels a hold note.
     /// </summary>
     public Func<int, bool>? IsLaneHolding { get; set; }
+
+    // ── Modern Input (fork): a column around each receptor, FNF Mobile style ──
+    // Each column is MODERN_COLUMN_SCALE lane widths wide and full height; neighbouring columns
+    // overlap and a touch in the overlap goes to the nearest arrow. Touches outside every column
+    // (screen sides, the middlescroll gap) press nothing.
+    private const float MODERN_COLUMN_SCALE = 1.45f;
+    private readonly float[] _columnCenters = new float[4];
+    private float _columnHalfW;
+    private bool _useColumns;
+
+    /// <summary>
+    /// Modern Input: receptor centres (touch px) and lane width, set every frame by the owner.
+    /// Null = classic 4 equal strips.
+    /// </summary>
+    public void SetLaneColumns(float[]? centers, float laneWidth)
+    {
+        bool use = centers != null && centers.Length >= 4 && laneWidth > 1f;
+        if (use)
+        {
+            float half = laneWidth * MODERN_COLUMN_SCALE / 2f;
+            bool changed = !_useColumns || Math.Abs(half - _columnHalfW) > 0.5f;
+            for (int i = 0; i < 4; i++)
+            {
+                if (Math.Abs(centers![i] - _columnCenters[i]) > 0.5f) changed = true;
+                _columnCenters[i] = centers[i];
+            }
+            _columnHalfW = half;
+            _useColumns = true;
+            if (changed) InitializeGameplayHitboxes();
+        }
+        else if (_useColumns)
+        {
+            _useColumns = false;
+            InitializeGameplayHitboxes();
+        }
+    }
     
     // Hitbox colors (gameplay mode)
     private static readonly Color[] HITBOX_COLORS = new[]
@@ -143,6 +179,11 @@ public class TouchControls
         {
             int left = i * _screenWidth / 4;
             int right = (i + 1) * _screenWidth / 4;
+            if (_useColumns)
+            {
+                left = (int)MathF.Round(_columnCenters[i] - _columnHalfW);
+                right = (int)MathF.Round(_columnCenters[i] + _columnHalfW);
+            }
             Keys laneKey = i < NoteRenderer.PlayerKeys.Length ? NoteRenderer.PlayerKeys[i] : HITBOX_KEYS[i];
             _hitboxes[i] = new Hitbox
             {
@@ -159,9 +200,23 @@ public class TouchControls
         }
     }
 
-    /// <summary>Maps any screen X coordinate to lane 0..3 with edge clamping (no dead margins).</summary>
+    /// <summary>
+    /// Maps a screen X coordinate to lane 0..3 with edge clamping (no dead margins).
+    /// Modern Input: the nearest arrow whose column holds the point, or -1 (no lane).
+    /// </summary>
     private int LaneFromX(float x)
     {
+        if (_useColumns)
+        {
+            int best = -1;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < 4; i++)
+            {
+                float d = Math.Abs(x - _columnCenters[i]);
+                if (d <= _columnHalfW && d < bestDist) { best = i; bestDist = d; }
+            }
+            return best;
+        }
         int w = Math.Max(1, _screenWidth);
         int lane = (int)(x * 4f / w);
         return Math.Clamp(lane, 0, 3);
@@ -463,7 +518,24 @@ public class TouchControls
                     {
                         lane = LaneFromX(touchPos.X);
                         _fingerLane[touch.Id] = lane;
-                        _laneJustPressed[lane] = true;
+                        if (lane >= 0) _laneJustPressed[lane] = true;
+                    }
+                    else if (_useColumns)
+                    {
+                        // Modern Input: a finger holding a hold note stays on it; otherwise sliding
+                        // to another arrow's column presses that arrow, and leaving every column
+                        // releases (sliding back in presses again).
+                        bool holdActive = lane >= 0 && (IsLaneHolding?.Invoke(lane) ?? false);
+                        if (!holdActive)
+                        {
+                            int newLane = LaneFromX(touchPos.X);
+                            if (newLane != lane)
+                            {
+                                lane = newLane;
+                                _fingerLane[touch.Id] = lane;
+                                if (lane >= 0) _laneJustPressed[lane] = true;
+                            }
+                        }
                     }
                     else
                     {
@@ -490,6 +562,7 @@ public class TouchControls
                         }
                     }
 
+                    if (lane < 0) continue;  // Modern Input: outside every arrow's column
                     _laneDown[lane] = true;
                     if (_hitboxes[lane] != null)
                         _hitboxes[lane].IsPressed = true;

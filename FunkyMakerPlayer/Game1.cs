@@ -39,6 +39,7 @@ public partial class Game1 : Game
 #if ANDROID
     // ── Touch Controls (Android only) ────────────────────────────────────────
     private TouchControls? _touchControls;
+    private readonly float[] _modernLaneCenters = new float[4];  // Modern Input: receptor centres, touch px
 #endif
 
     // ── Letterbox render target ───────────────────────────────────────────────
@@ -393,6 +394,8 @@ public partial class Game1 : Game
     public static float  TouchHitboxOpacity = 0.1f;
     /// <summary>(fork) On-screen menu buttons (Android): 0 = Auto (hidden on tap-ready screens), 1 = On, 2 = Off.</summary>
     public static int    MenuButtonsMode = 0;
+    /// <summary>(fork) Settings → GAMEPLAY → Modern Input (Android): a touch column around each of your arrows (FNF Mobile style) instead of 4 equal screen strips.</summary>
+    public static bool   ModernTouchInput = false;
     // Note style name — "Default" or a folder name in mods/notestyles/
     public static string NoteStyleName     = DefaultMods.NoteStyleName;
     // NoteSplash style name — "Default" (programmatic) or a folder name in mods/notesplashes/
@@ -1229,6 +1232,28 @@ public partial class Game1 : Game
             
             // Allow pause button even in multiplayer (Minecraft-style non-blocking pause/settings)
             _touchControls.SetHidePauseButton(false);
+
+            if (NoteRenderer.ModernLayout != ModernTouchInput)
+            {
+                // Turned on / off (pause settings): the saved Middlescroll applies again or stops
+                NoteRenderer.ModernLayout = ModernTouchInput;
+                RepositionStrumlines();
+            }
+
+            // Modern Input: touch columns follow the player's receptors (render target → touch space)
+            if (ModernTouchInput && inGameplay && _noteRenderers.Count > 0)
+            {
+                float laneW = _noteRenderers[0].LaneCenters(_modernLaneCenters);
+                var (dst, _) = ComputeLetterbox(touchW, touchH);
+                float k = dst.Width / (float)Math.Max(1, _rtWidth);
+                for (int i = 0; i < _modernLaneCenters.Length; i++)
+                    _modernLaneCenters[i] = dst.X + _modernLaneCenters[i] * k;
+                _touchControls.SetLaneColumns(_modernLaneCenters, laneW * k);
+            }
+            else
+            {
+                _touchControls.SetLaneColumns(null, 0f);
+            }
         }
 
         // Update touch controls before merging virtual keys with physical keyboard state
@@ -2957,7 +2982,7 @@ public partial class Game1 : Game
         int sw = _rtWidth;
         float totalWidth = NoteRenderer.LANE_COUNT * NoteRenderer.LANE_WIDTH;  // 448px
         // Use smaller gap for Midlescroll (opponent arrows split around player)
-        float gap = NoteRenderer.Midlescroll ? 50f : 200f;
+        float gap = NoteRenderer.MidlescrollActive ? 50f : 200f;
         int strumlineCount = _noteRenderers.Count;
         
         // Treat as 2 strumlines if HideExtraStrumlines is enabled (classic mode)
@@ -2967,7 +2992,7 @@ public partial class Game1 : Game
         {
             _noteRenderers[0].SetXOffset(sw / 2f - totalWidth / 2f);
         }
-        else if (effectiveCount == 2 && NoteRenderer.Midlescroll)
+        else if (effectiveCount == 2 && NoteRenderer.MidlescrollActive)
         {
             // Player: centered
             _noteRenderers[0].SetXOffset(sw / 2f - totalWidth / 2f);
@@ -2984,7 +3009,7 @@ public partial class Game1 : Game
         else
         {
             // Normal layout (no midlescroll, or 3+ strumlines)
-            float playerX = NoteRenderer.Midlescroll
+            float playerX = NoteRenderer.MidlescrollActive
                 ? sw / 2f - totalWidth / 2f
                 : sw / 2f + gap / 2f;
             _noteRenderers[0].SetXOffset(playerX);
@@ -3034,6 +3059,7 @@ public partial class Game1 : Game
             DrawInternal(gameTime);
             DrawNoticeWindow();
 #if !ANDROID
+            DrawDevModernColumns();
             DevShotAfterDraw();
 #endif
         }

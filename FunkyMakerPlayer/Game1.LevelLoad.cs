@@ -538,7 +538,7 @@ public partial class Game1
         
         float totalWidth = NoteRenderer.LANE_COUNT * NoteRenderer.LANE_WIDTH;  // 448px
         // Use smaller gap for Midlescroll (opponent arrows split around player)
-        float gap = NoteRenderer.Midlescroll ? 50f : 200f;
+        float gap = NoteRenderer.MidlescrollActive ? 50f : 200f;
         
         for (int i = 0; i < strumlineCount; i++)
         {
@@ -559,7 +559,7 @@ public partial class Game1
                 if (i == 0)
                 {
                     // Player strumline (right side) - YOU control this
-                    xOffset = NoteRenderer.Midlescroll
+                    xOffset = NoteRenderer.MidlescrollActive
                         ? sw / 2f - totalWidth / 2f
                         : sw / 2f + gap / 2f;  // RIGHT
                 }
@@ -656,7 +656,7 @@ public partial class Game1
 
         // Apply midlescroll split to opponent strumline if needed (online: also with extra strumlines,
         // strumline 1 keeps its fixed place there, see DrawNotes)
-        if (NoteRenderer.Midlescroll && (strumlineCount == 2 || (duelLayout && strumlineCount > 2)))
+        if (NoteRenderer.MidlescrollActive && (strumlineCount == 2 || (duelLayout && strumlineCount > 2)))
         {
             float playerLeft  = sw / 2f - totalWidth / 2f;
             float playerRight = playerLeft + totalWidth;

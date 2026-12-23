@@ -19,6 +19,8 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_OPEN=arrowcam[:area[:seconds]]</c>: the Arrow Camera Editor on <c>FMP_LEVEL</c>, optionally with
 /// that area (1-based) selected and the playhead at that time.</item>
 /// <item><c>FMP_OPEN=vslice</c>: export <c>FMP_LEVEL</c> to a V-Slice mod.</item>
+/// <item><c>FMP_MODERN_INPUT=1</c>: Android's Modern Input layout (FNF Mobile style arrows); <c>=cols</c>
+/// also draws the four touch columns as if all were pressed.</item>
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
 /// <item><c>FMP_SHOT_AT=2,4.1,6</c> (with <c>FMP_SHOT</c>): instead of the delay, one shot each time the song
@@ -32,12 +34,20 @@ public partial class Game1
 {
     private static readonly string? DevShotPath = Environment.GetEnvironmentVariable("FMP_SHOT");
     private static readonly string? DevOpen = Environment.GetEnvironmentVariable("FMP_OPEN");
+    private readonly float[] _devLaneCenters = new float[4];
+    private static readonly string? DevModernInput = Environment.GetEnvironmentVariable("FMP_MODERN_INPUT");
     private float _devTime;
     private bool _devOpened, _devShotDone;
 
     /// <summary>Startup part (constructor): window size and touch simulation.</summary>
     private void ApplyDevHarnessStartup()
     {
+        if (DevModernInput != null)
+        {
+            ModernTouchInput = true;
+            NoteRenderer.ModernLayout = true;
+        }
+
         if (Environment.GetEnvironmentVariable("FMP_TOUCH_SIM") is { } sim &&
             float.TryParse(sim, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float boost))
             UI.UiScale.SimulateTouch(boost);
@@ -177,6 +187,30 @@ public partial class Game1
                 _freeplay.DevOpen(parts[0].ToLowerInvariant());
                 break;
         }
+    }
+
+    /// <summary>
+    /// <c>FMP_MODERN_INPUT=cols</c>: the Modern Input touch columns over the player's arrows, lit as if
+    /// all four were pressed (same maths as Android's TouchControls: 1.45 lanes wide, full height).
+    /// </summary>
+    private void DrawDevModernColumns()
+    {
+        if (DevModernInput != "cols" || _level == null || _noteRenderers.Count == 0 || _pixel == null) return;
+        int bw = GraphicsDevice.PresentationParameters.BackBufferWidth;
+        int bh = GraphicsDevice.PresentationParameters.BackBufferHeight;
+        float laneW = _noteRenderers[0].LaneCenters(_devLaneCenters);
+        var (dst, _) = ComputeLetterbox(bw, bh);
+        float k = dst.Width / (float)Math.Max(1, _rtWidth);
+        float half = laneW * k * 1.45f / 2f;
+        GraphicsDevice.SetRenderTarget(null);
+        _spriteBatch.Begin(blendState: BlendState.AlphaBlend);
+        for (int i = 0; i < 4; i++)
+        {
+            float cx = dst.X + _devLaneCenters[i] * k;
+            var r = new Rectangle((int)MathF.Round(cx - half), 0, (int)MathF.Round(half * 2f), bh);
+            _spriteBatch.Draw(_pixel, r, NoteRenderer.LaneColors[i] * 0.25f);
+        }
+        _spriteBatch.End();
     }
 
     /// <summary>FMP_SHOT_AT: the song keeps running without window focus (no auto-pause), so shots can be timed.</summary>

@@ -451,6 +451,15 @@ public class SettingsManager
         LockedReason = "Can't be changed during an online match.",
     };
 
+    /// <summary>A row Modern Input decides while it is on (Android).</summary>
+    private static SettingItem LockedByModernInput(string label, string value) => new SettingItem
+    {
+        Label = label,
+        Value = value,
+        Kind = SettingKind.Action,
+        LockedReason = "Set by Modern Input (GAMEPLAY > Input). Turn it off to change this: your own choice comes back then.",
+    };
+
     // ── Rows that depend on another option ──────────────────────────────────
     // Normally a dependent row is simply not listed while its condition is off. While searching,
     // it is listed anyway but locked, with the reason (so searching "effect type" finds it).
@@ -548,14 +557,23 @@ public class SettingsManager
     {
         Add(entries, Header("Scrolling"));
 
-        Add(entries, Toggle("Downscroll", NoteRenderer.Downscroll,
-            "Your arrows sit at the bottom of the screen and the notes fall down to them. OFF: the arrows are at the top and the notes rise.",
-            () => NoteRenderer.Downscroll = !NoteRenderer.Downscroll));
+        if (Game1.ModernTouchInput && OperatingSystem.IsAndroid())
+        {
+            // Modern Input places the arrows itself (FNF Mobile layout)
+            Add(entries, LockedByModernInput("Downscroll", "ON"));
+            Add(entries, LockedByModernInput("Middlescroll", "OFF"));
+        }
+        else
+        {
+            Add(entries, Toggle("Downscroll", NoteRenderer.DownscrollSetting,
+                "Your arrows sit at the bottom of the screen and the notes fall down to them. OFF: the arrows are at the top and the notes rise.",
+                () => NoteRenderer.Downscroll = !NoteRenderer.DownscrollSetting));
 
-        Add(entries, Toggle("Middlescroll", NoteRenderer.Midlescroll,
-            "Puts your arrows in the middle of the screen. The opponent's arrows are split to both sides of yours.",
-            () => NoteRenderer.Midlescroll = !NoteRenderer.Midlescroll,
-            () => new SettingsActionResult { NeedsStrumlineReposition = true, NeedsSave = true }));
+            Add(entries, Toggle("Middlescroll", NoteRenderer.Midlescroll,
+                "Puts your arrows in the middle of the screen. The opponent's arrows are split to both sides of yours.",
+                () => NoteRenderer.Midlescroll = !NoteRenderer.Midlescroll,
+                () => new SettingsActionResult { NeedsStrumlineReposition = true, NeedsSave = true }));
+        }
 
         Add(entries, new SettingItem
         {
@@ -576,6 +594,12 @@ public class SettingsManager
         Add(entries, Toggle("Ghost Tapping", NoteRenderer.GhostTapping,
             "ON: pressing a key when there is no note to hit does nothing. OFF: every press that doesn't hit a note counts as a miss.",
             () => NoteRenderer.GhostTapping = !NoteRenderer.GhostTapping));
+
+        #if ANDROID
+        Add(entries, Toggle("Modern Input", Game1.ModernTouchInput,
+            "Like FNF Mobile: your arrows are big at the bottom centre and you tap the arrows themselves (each has a touch area around it, from the top of the screen to the bottom). The opponent's arrows go small to the top left. Downscroll and Middlescroll are set by this, and the HUD editor's arrow positions are not used. OFF: the classic layout, and the screen is split into 4 equal touch parts.",
+            () => Game1.ModernTouchInput = !Game1.ModernTouchInput));
+        #endif
 
         Add(entries, Header("Breaks"));
 
