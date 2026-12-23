@@ -49,8 +49,8 @@ FunkyMaker Mobile. It loads `.FNMM` archives (ZIP) and older `.rar` exports,
 plays the chart, renders the scene/events, and supports mods, a chart editor,
 multiplayer, and desktop (Windows/Linux) + Android builds.
 
-- Current version: **0.5.0** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
-  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 8; upstream
+- Current version: **0.5.1** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
+  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 9; upstream
   used 7 for 0.4.9)). The
   updater compares the assembly version with the latest GitHub release, so bump
   all of them together.
@@ -410,7 +410,7 @@ Read `FunkyMakerPlayer/FunkyMakerPlayer.csproj` before changing build behavior.
 | `OutputType` | `Exe` (`WinExe` for Windows Release) |
 | `TargetFrameworks` | `net10.0;net10.0-android` |
 | `RollForward` | `Major` |
-| `Version` / `AssemblyVersion` | `0.5.0` |
+| `Version` / `AssemblyVersion` | `0.5.1` |
 | `Nullable` | `enable` |
 | `ImplicitUsings` | `disable` |
 | `PublishReadyToRun` / `TieredCompilation` | `false` |
@@ -496,7 +496,7 @@ dotnet publish FunkyMakerPlayer\FunkyMakerPlayer.csproj -f net10.0-android -c Re
 - Keystore expected at `FunkyMakerPlayer\..\funkymakergame.keystore`
   (repository root), alias `funkymakergame`.
 - Package id: `com.funkymakergame.player`; title `FunkyMaker Player`;
-  `ApplicationVersion=8`, `AndroidVersionCode=8`, display version `0.5.0`.
+  `ApplicationVersion=9`, `AndroidVersionCode=9`, display version `0.5.1`.
 - `SupportedOSPlatformVersion=29`; Release ABIs `arm64-v8a;x86_64`. A 64-bit APK will not
   install on a 32-bit-only phone (`INSTALL_FAILED_NO_MATCHING_ABIS`); 32-bit needs the separate
   Mono build in §1 (CoreCLR has no android-arm runtime). minSdk 29 = Android 10+ only.
@@ -509,6 +509,25 @@ dotnet publish FunkyMakerPlayer\FunkyMakerPlayer.csproj -f net10.0-android -c Re
   `-p:AndroidKeyStore=false` / `-p:RuntimeIdentifiers=...` overrides.
 - `Platforms/Android/AndroidManifest.xml` (`android:largeHeap="true"`, explicit `ModsDocumentProvider` `<provider>`
   with `DOCUMENTS_PROVIDER` `<intent-filter>`) + `Platforms/Android/Resources/**`.
+
+### Release packaging (as done for 0.5.0 and 0.5.1)
+
+`build.ps1` is git-ignored (`*.ps1`), so on clones without it `build.cmd` fails: use the manual
+commands. Run them **one after another** (two builds at once make the `mgcb` step fail). Output goes to
+`Builds/release_<version>/`:
+- `FunkyMakerPlayer_win.zip`: `FunkyMakerPlayer.exe`, `ffmpeg.exe`, `licenses/ffmpeg-LICENSE.txt` and
+  `Assets/updater/FunkyMakerUpdater.exe` (`dotnet publish FunkyMakerUpdater\FunkyMakerUpdater.csproj -c Release`).
+- `FunkyMakerPlayer_linux.zip`: `FunkyMakerPlayer` + `run.sh`, both stored with the executable bit.
+- `FunkyMakerPlayer_v<version>_Android_64bit_Universal.apk` (arm64-v8a + x86_64, CoreCLR) and
+  `_32bit_Universal.apk` (armeabi-v7a + x86, Mono), signed with the official keystore. The owner wants each one
+  universal for its bitness (0.5.0 shipped single-ABI APKs). Two RIDs in one build need `-m:1`, otherwise both
+  inner builds run `mgcb` at once and it fails (MSB3073). From Git Bash (PowerShell 5.1 needs other quoting):
+  ```bash
+  dotnet publish FunkyMakerPlayer/FunkyMakerPlayer.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -m:1 "-p:RuntimeIdentifiers=\"android-arm64;android-x64\""
+  dotnet publish FunkyMakerPlayer/FunkyMakerPlayer.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -m:1 -p:UseMonoRuntime=true -p:PublishTrimmed=false "-p:RuntimeIdentifiers=\"android-arm;android-x86\""
+  ```
+- The two zip names are fixed: `Updater.cs` (`WinAsset` / `LinuxAsset`) looks for them in the GitHub release.
+- Version code: 0.5.0 = 8, 0.5.1 = 9. Android needs it to grow with every release.
 
 ### Test builds (fork, 2026-11-20)
 
@@ -1280,6 +1299,20 @@ Editor stage preview); `Game1` delegates to it.
   invents a camera at the character's position unless the scene has no cameras.
   Single-camera levels start with auto disabled; a `CameraSet` auto (or out-of-range
   target) event re-enables it.
+- **Easings** (`CameraState.Ease` for the camera, `EventProcessor.GetEaseFunction` for objects and GUI; ease-out except
+  `slow`; unknown names are linear). FMM took the names from GameMaker's Animation Curve Library (Linear, Ease, Cubic,
+  Quart, Expo, Circ, Back, Elastic, Bounce, Fast To Slow, Mid Slow); here they are Godot's equations. `back` =
+  TRANS_BACK + EASE_OUT. `slow` = Fast To Slow, `cubic-bezier(0.4, 0, 0.2, 1)` (3 % off GameMaker's preset; Godot has no
+  equivalent), chosen with the owner because the camera has to go and arrive slowly; levels only say "slow", and it was not
+  compared side by side with FMM. In four places: `EaseSlow`, `CamSim.EaseSlow`, `SplitVSliceEase` (smoothStepOut), web `applyEasing`.
+  `elastic` (2026-12-23) is Godot's `Tween` TRANS_ELASTIC + EASE_OUT (`EventProcessor.EaseElastic`, the same one
+  objects use; `easing_equations.h`, `Elastic::out`): it goes up to 37 % past the target. So the scale can leave
+  the range of the transition: it is kept above half of the smaller end, a view bigger than the world (scale >
+  1.125) is centered as Godot's `Camera2D` limits do (`LimitAxis`; `Math.Clamp` threw there), and the overshoot does
+  not limit `TargetX/Y`. Same in `CamSim.ScaleAt` (exporter) and `tweenScale` (web).
+- Known difference with Godot: `ClampToWorldBounds` also limits `TargetX/Y` with the current scale, so a shot that
+  starts wide and zooms in later never reaches its x (Overhead Erect cameras 3, 5, 8, 9, 16). Godot only limits the
+  view. Not changed. The web limits with the camera's own scale, which affects more cameras.
 
 ### 7.4 HUD
 
@@ -1729,6 +1762,11 @@ strumlines only go down to 50 %, the bar stays. The old `visible`/`value` format
 and right sing poses of note hits (`SceneObject.SingAnimFor`, every sing call site); event animations
 are untouched. Both are nullable: saved only when the level had them. The V-Slice exporter maps the
 new GUI parts (instantly, no transition) but not these two flags.
+
+**Web version** (`FunkyMakerPlayer.BlazorWeb/`, not in git; updated 2026-12-23): its engine is separate,
+`wwwroot/js/funkyWebPlayer.js`, fed by the DTOs of `WebLevelPayload.cs` (the scene object mapping is there
+twice). It has the same three features: `guiAlpha(part)` / `setGuiPart`, `drawStage(w, h, true)` after the
+HUD, and the lane swap in `triggerSing`. There the old `visible`/`value` format only hides the health bar.
 
 No level gets hardcoded behaviour: the fork removed `CorneredEventHandler` (2026-11-26), which
 ran only for the Cornered UUID `01kd72pw682p6mrj4wg388zgz5` and added timed effects copied from
@@ -2477,7 +2515,10 @@ CameraSet events; no return events. This editor builds all of it from **areas**.
   only read. Texts in Spanish. `ExportZip` / `ExportZipAsync` (byte[]) are for the web version.
   Dev harness: `FMP_OPEN=vslice` + `FMP_LEVEL`.
 - **`FunkyMakerPlayer.BlazorWeb/VSliceExporter.cs` is a copy of this file** (not in git): copy it again after every
-  change. So the exporter can only use what the web project has (NVorbis yes, `OggLoader` / `AudioDecoder` no).
+  change, together with `FnmmModels.cs` and the other shared files (`cmp` every `.cs` that has the same name in both
+  folders). `Cloudflare_Upload/` (not in git) = the `wwwroot` of `dotnet publish -c Release`. The web keeps the uploaded
+  file's name for its temp file (`TempLevelPath`): the song id comes from it (until 2026-12-23 every web export was
+  "level", so two of those mods replaced each other). In the browser an export takes minutes (31 MB level: 2 min 20 s). So the exporter can only use what the web project has (NVorbis yes, `OggLoader` / `AudioDecoder` no).
 - **Zip rules (Polymod `SysZipFileSystem` / `ZipParser`)**: files at the ROOT of the zip, no slug folder.
   `mods/X.zip` is read as the folder `mods/X/`, and with a folder inside the mod is not found (that was the format
   from 2026-12-18 to 2026-12-21; those zips only work extracted, so export them again). File name and entries in ASCII. No data
@@ -4008,8 +4049,8 @@ ppy/osu (MIT): `LegacyBeatmapDecoder`, `ConvertHitObjectParser`, `ManiaBeatmapCo
 - The old blocking `CheckAndUpdate()` path is still in `Updater.cs` but is no
   longer called.
 - `FunkyMakerUpdater/` is a standalone source project (target
-  `FunkyMakerPlayer_win.zip`); there is **no built exe** and no
-  `Assets/updater/` in the repo.
+  `FunkyMakerPlayer_win.zip`). Its exe isn't in the repo nor built with the game: publish it apart and
+  ship it in the Windows zip as `Assets/updater/FunkyMakerUpdater.exe` (see "Release packaging", §4).
 
 ### Discord RPC
 
@@ -4145,11 +4186,10 @@ Status key: **[fixed]** resolved in the current tree; **[open]** still applies
    changes any non-`.fnmm`/`.zip` target to `.fnmm`, and `FnmmSaver.Save`
    (fork) also redirects `.rar` to a sibling `.fnmm`; the original `.rar` is
    left intact. Loading sniffs magic bytes, so older misnamed saves still load.
-10. **[open]** **Updater assets missing.** No `Assets/updater/FunkyMakerUpdater.exe`
-    and no built updater; Windows falls back to the batch method. The old
-    blocking `Updater.CheckAndUpdate()` is now dead code. **Suggestion:** ship
-    the updater under `Assets/updater/` or drop the exe branch, and delete
-    `CheckAndUpdate()`.
+10. **[open]** **Updater leftovers.** The release zip ships `Assets/updater/FunkyMakerUpdater.exe`
+    since 0.5.0, but it must be published by hand (without it Windows falls back to the batch
+    method). The old blocking `Updater.CheckAndUpdate()` is now dead code. **Suggestion:** build
+    the updater with the game's publish and delete `CheckAndUpdate()`.
 11. **[by design]** **Obfuscation not automatic.** `confuser.crproj`/`obfuscar.xml`
     exist; the Obfuscar MSBuild target stays commented out. **Suggestion:** wire
     the target up or remove the configs so builds are not assumed obfuscated.

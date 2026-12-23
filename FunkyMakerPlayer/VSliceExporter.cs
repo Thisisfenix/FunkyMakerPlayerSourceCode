@@ -242,9 +242,26 @@ public static class VSliceExporter
                 "quad" => 1f - (1f - k) * (1f - k),
                 "cubic" => 1f - MathF.Pow(1f - k, 3f),
                 "sine" => MathF.Sin(k * MathF.PI / 2f),
+                "elastic" => k <= 0f ? 0f : k >= 1f ? 1f : MathF.Pow(2f, -10f * k) * MathF.Sin((k - 0.075f) * (2f * MathF.PI) / 0.3f) + 1f,
+                "back" => (k - 1f) * (k - 1f) * (2.70158f * (k - 1f) + 1.70158f) + 1f,
+                "slow" => EaseSlow(k),
                 _ => k
             };
-            return ScaleFrom + (Scale - ScaleFrom) * e;
+            return Math.Max(ScaleFrom + (Scale - ScaleFrom) * e, Math.Min(ScaleFrom, Scale) * 0.5f);
+        }
+
+        /// <summary>Same as EventProcessor.EaseSlow (which the web project does not have).</summary>
+        private static float EaseSlow(float t)
+        {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            float lo = 0f, hi = 1f, u = 0.5f;
+            for (int i = 0; i < 20; i++)
+            {
+                u = (lo + hi) / 2f;
+                if (1.2f * (1f - u) * (1f - u) * u + 0.6f * (1f - u) * u * u + u * u * u < t) lo = u; else hi = u;
+            }
+            return 3f * (1f - u) * u * u + u * u * u;
         }
 
         public static (float X, float Y) Clamp(float x, float y, float scale)
@@ -4692,7 +4709,7 @@ class {{clsName}} extends Stage {
     {
         string raw = (fmmEase ?? "linear").Trim().ToLowerInvariant();
         if (raw == "default") return ("expo", "Out");
-        if (raw == "slow") return ("sine", "Out");
+        if (raw == "slow") return ("smoothStep", "Out"); // the FlxEase closest to EventProcessor.EaseSlow
         if (raw == "linear" || raw == "") return ("linear", null);
         string dir = "Out";
         if (raw.EndsWith("inout")) { dir = "InOut"; raw = raw[..^5]; }

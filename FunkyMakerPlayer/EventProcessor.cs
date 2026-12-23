@@ -158,11 +158,23 @@ public class CameraState
         float maxY = WORLD_HEIGHT - visibleHeight / 2f;
         
         // Clamp camera position AND targets to prevent transition "tilteo"
-        X = Math.Clamp(X, minX, maxX);
-        Y = Math.Clamp(Y, minY, maxY);
-        TargetX = Math.Clamp(TargetX, minX, maxX);
-        TargetY = Math.Clamp(TargetY, minY, maxY);
+        X = LimitAxis(X, minX, maxX);
+        Y = LimitAxis(Y, minY, maxY);
+
+        // The targets ignore the overshoot of an "elastic" zoom: it is wider than both ends of the
+        // transition for a moment, and a target limited by it would never come back.
+        float targetScale = ScaleTransTime > 0f ? Math.Min(Scale, Math.Max(_ss, TargetScale)) : Scale;
+        float halfW = VIEWPORT_WIDTH * targetScale / 2f, halfH = VIEWPORT_HEIGHT * targetScale / 2f;
+        TargetX = LimitAxis(TargetX, halfW, WORLD_WIDTH - halfW);
+        TargetY = LimitAxis(TargetY, halfH, WORLD_HEIGHT - halfH);
     }
+
+    /// <summary>
+    /// Like the limits of Godot's Camera2D: when the view is bigger than the world (scale > 1.125) it is
+    /// centered. Math.Clamp throws there (min > max).
+    /// </summary>
+    private static float LimitAxis(float value, float min, float max)
+        => min > max ? (min + max) / 2f : Math.Clamp(value, min, max);
     
     /// <summary>
     /// Public method to clamp camera position (called after manual position changes).
@@ -284,7 +296,8 @@ public class CameraState
                 else
                 {
                     float e = Ease(elapsed / duration, ScaleEasingType);
-                    Scale = MathHelper.Lerp(_ss, TargetScale, e);
+                    // "elastic" goes past the target: a strong zoom in must not reach 0 or a negative scale
+                    Scale = Math.Max(MathHelper.Lerp(_ss, TargetScale, e), Math.Min(_ss, TargetScale) * 0.5f);
                 }
             }
         }
@@ -301,6 +314,9 @@ public class CameraState
         "sine"  => MathF.Sin(t * MathF.PI / 2f),  // ease-out
         "expo"  => t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t),  // ease-out
         "bounce"=> EaseBounce(t),  // ease-out
+        "elastic" => EventProcessor.EaseElastic(t),  // ease-out
+        "back"  => EventProcessor.EaseBack(t),  // ease-out
+        "slow"  => EventProcessor.EaseSlow(t),
         _       => t,  // linear
     };
 
@@ -505,7 +521,7 @@ public class EventProcessor
         {
             if (_duration <= 0f) { Value = _to; return; }
             float t = Math.Clamp((songTime - _start) / _duration, 0f, 1f);
-            Value = MathHelper.Lerp(_from, _to, _ease(t));
+            Value = Math.Clamp(MathHelper.Lerp(_from, _to, _ease(t)), 0f, 1f); // elastic / back go past the end
             if (t >= 1f) _duration = 0f;
         }
 
@@ -2003,6 +2019,8 @@ public class EventProcessor
         "circ"     => EaseOutCirc,  // Standard ease-out: starts fast, decelerates smoothly
         "bounce"   => EaseBounce,
         "elastic"  => EaseElastic,
+        "back"     => EaseBack,
+        "slow"     => EaseSlow,
         _          => (t) => t,  // default to linear
     };
     
@@ -2014,7 +2032,33 @@ public class EventProcessor
         t -= 2.625f / 2.75f; return 7.5625f * t * t + 0.984375f;
     }
     
-    private static float EaseElastic(float t)
+    /// <summary>Same as Godot's Tween TRANS_BACK + EASE_OUT: goes 10 % past the target and comes back once.</summary>
+    internal static float EaseBack(float t)
+    {
+        const float s = 1.70158f;
+        t -= 1f;
+        return t * t * ((s + 1f) * t + s) + 1f;
+    }
+
+    /// <summary>
+    /// FMM "slow": GameMaker's "Fast To Slow" curve (soft start, arrives slowly) = cubic-bezier(0.4, 0, 0.2, 1),
+    /// solved by bisection. Not its other one, "Mid Slow", which speeds up at the end.
+    /// </summary>
+    internal static float EaseSlow(float t)
+    {
+        if (t <= 0f) return 0f;
+        if (t >= 1f) return 1f;
+        float lo = 0f, hi = 1f, u = 0.5f;
+        for (int i = 0; i < 20; i++)
+        {
+            u = (lo + hi) / 2f;
+            if (1.2f * (1f - u) * (1f - u) * u + 0.6f * (1f - u) * u * u + u * u * u < t) lo = u; else hi = u;
+        }
+        return 3f * (1f - u) * u * u + u * u * u;
+    }
+
+    /// <summary>Same as Godot's Tween TRANS_ELASTIC + EASE_OUT (scene/animation/easing_equations.h, Elastic::out).</summary>
+    internal static float EaseElastic(float t)
     {
         if (t <= 0f) return 0f;
         if (t >= 1f) return 1f;
