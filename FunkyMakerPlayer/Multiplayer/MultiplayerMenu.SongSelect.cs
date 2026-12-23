@@ -269,8 +269,8 @@ namespace FunkyMakerPlayer.Multiplayer
             string restricted = st?.Settings.AllowGuestLocalLevels == false && !Room.IsHost
                 ? "This room only allows official levels and the host's levels" : "";
             return tab == FreeplayTab.Osu
-                ? ("No osu!mania songs to pick here", restricted.Length > 0 ? restricted : "Put .osz files in mods/osu/ or press I to import (4K mania only)")
-                : ("No FNF levels to pick here", restricted.Length > 0 ? restricted : "Put .fnmm / .zip / .rar levels in mods/levels/ or press I to import");
+                ? ("No osu!mania songs to pick here", restricted.Length > 0 ? restricted : "Add 4K osu!mania songs (.osz) with IMPORT, or copy them into mods/osu/")
+                : ("No FNF levels to pick here", restricted.Length > 0 ? restricted : "Add Funky Maker levels (.fmp, .fml, .fnmm, .zip, .rar) with IMPORT, or copy them into mods/levels/");
         }
 
         /// <summary>

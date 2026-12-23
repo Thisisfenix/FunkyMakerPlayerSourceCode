@@ -2976,7 +2976,7 @@ States: `MainMenu` (the hub) → `Connecting` → `RoomBrowser` → `RoomSetting
 - **Song select** (`.SongSelect.cs`, was the lobby): OFFICIAL / LOCAL tabs. Wheel / drag scrolls the list itself
   (3 rows per notch on desktop, 1 on Android), the highlight stays in view (it used to only move the highlight). LOCAL (`.LocalRows.cs`)
   lists only levels you may pick (server `Pickable`): `YOUR LEVELS` + `FROM <player>` sections with
-  holders in the details card; I imports, DEL deletes your own. ENTER picks and returns to the waiting room.
+  holders in the details card; IMPORT (side panel) imports; the level's options menu (PICK / FAVORITE / SHOW IN FOLDER / DELETE) deletes your own (no I / DEL keys any more; `MultiplayerMenu.OpenDeleteConfirm` is unused). ENTER picks and returns to the waiting room.
 - **Leaderboard** (`MultiplayerMenu.cs` `DrawLeaderboardModern`; TOP PLAYERS = ranked rows (rank
   square gold / silver / bronze, avatar, name, W D L · win % · last played, ELO on the right; #1
   framed), ordered by rank: `GetTopPlayers` used to order by total score, so ranks showed out of

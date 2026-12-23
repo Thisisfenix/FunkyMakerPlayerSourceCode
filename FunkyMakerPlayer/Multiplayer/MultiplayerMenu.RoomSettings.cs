@@ -401,7 +401,7 @@ namespace FunkyMakerPlayer.Multiplayer
             RS_LIMIT => $"Between {Protocol.MinPlayers} and {NetworkManager.Instance.MaxRoomPlayers} players.",
             RS_TYPES => _rs.SongTypes switch
             {
-                Protocol.SongTypesFnf => "FNF ONLY: official levels and Funky Maker levels (.fnmm / .zip / .rar).",
+                Protocol.SongTypesFnf => "FNF ONLY: official levels and the players' Funky Maker levels (.fmp, .fml, .fnmm, or a .zip / .rar with one inside). No osu!mania songs.",
                 Protocol.SongTypesOsu => "OSU!MANIA ONLY: 4K osu!mania songs from the players' mods/osu folders. Mirror or Teams (one strumline: in Teams both teams play the same chart).",
                 _ => Protocol.OsuModeAllowed(_rs.Mode)
                     ? "FNF & OSU!: official levels, Funky Maker levels and 4K osu!mania songs."
