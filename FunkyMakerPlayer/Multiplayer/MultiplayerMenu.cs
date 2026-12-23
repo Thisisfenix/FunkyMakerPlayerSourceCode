@@ -512,7 +512,8 @@ namespace FunkyMakerPlayer.Multiplayer
             if (!string.IsNullOrEmpty(pendingDisconnect))
             {
                 Console.WriteLine($"[Multiplayer] Disconnected: {pendingDisconnect}");
-                if (_state != MenuState.Connecting && _state != MenuState.MainMenu)
+                // Only the room screens need the server; the hub, leaderboard and settings stay (the hub shows "Offline")
+                if (_state is MenuState.RoomBrowser or MenuState.RoomSettings or MenuState.WaitingRoom or MenuState.SongSelect)
                 {
                     _connectionRetryTimer = 0f;
                     _connectionAttempts = 0;
@@ -522,7 +523,7 @@ namespace FunkyMakerPlayer.Multiplayer
             }
 
             string? pendingConnError = Interlocked.Exchange(ref _pendingConnectionError, null);
-            if (!string.IsNullOrEmpty(pendingConnError) && _state != MenuState.Connecting)
+            if (!string.IsNullOrEmpty(pendingConnError) && _state != MenuState.Connecting && _state != MenuState.MainMenu)
             {
                 ShowError(pendingConnError);
             }
@@ -699,82 +700,6 @@ namespace FunkyMakerPlayer.Multiplayer
             }
             
             return false;
-        }
-
-        private void UpdateMainMenu(KeyboardState kb, MouseState mouse, float dt)
-        {
-            if (_inputCooldown > 0f) return;
-            
-            // Mouse hover updates selection only when mouse moved
-            if (_mouseMovedThisFrame && _hoveredButton >= 0 && _hoveredButton < 4)
-            {
-                _selection = _hoveredButton;
-            }
-
-            // Navigate menu with keyboard
-            if (IsKeyPressed(kb, Keys.Down))
-            {
-                _selection = (_selection + 1) % 4;
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-            }
-            if (IsKeyPressed(kb, Keys.Up))
-            {
-                _selection = (_selection - 1 + 4) % 4;
-                _inputCooldown = INPUT_COOLDOWN_TIME;
-            }
-
-            // Select option with keyboard
-            if (IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space))
-            {
-                ExecuteMainMenuAction(_selection);
-                return;
-            }
-            
-            // The identity chip is the Discord login button for guests.
-            if (!MultiplayerSettings.Instance.IsLoggedIn && NetworkManager.Instance.Account == null && IsRectClicked(mouse, _identityChipRect))
-            {
-                OpenLoginDialog();
-                return;
-            }
-
-            // Select option with mouse click
-            for (int i = 0; i < 4; i++)
-            {
-                if (IsButtonClicked(mouse, i))
-                {
-                    _selection = i;
-                    ExecuteMainMenuAction(i);
-                    return;
-                }
-            }
-            
-            // Also allow ESC to go back
-            if (IsKeyPressed(kb, Keys.Escape) || IsRectClicked(mouse, _backButtonRect))
-            {
-                _wantsExit = true;
-            }
-        }
-        
-        private void ExecuteMainMenuAction(int action)
-        {
-            switch (action)
-            {
-                case 0: // Connect
-                    ConnectToServer();
-                    break;
-                case 1: // Leaderboard
-                    OpenLeaderboard();
-                    break;
-                case 2: // Settings
-                    TransitionToState(MenuState.Settings);
-                    _settingsCategory = 0;
-                    _settingsSelection = 0;
-                    _settingsScrollOffset = 0;
-                    break;
-                case 3: // Back to freeplay
-                    _wantsExit = true;
-                    break;
-            }
         }
 
         private void UpdateConnecting(KeyboardState kb, MouseState mouse, float dt)
@@ -1315,15 +1240,23 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>
         /// Connect to multiplayer server.
         /// </summary>
+        /// <summary>The "Connecting to server" screen (ROOMS while offline); it retries up to MAX_CONNECTION_ATTEMPTS.</summary>
         private void ConnectToServer()
         {
             TransitionToState(MenuState.Connecting);
             _connectionAttempts = 1;
             _connectionRetryTimer = 0f;
-            Interlocked.Exchange(ref _pendingConnectedSignal, 0);
             Interlocked.Exchange(ref _pendingDisconnectReason, null);
             Interlocked.Exchange(ref _pendingConnectionError, null);
+            if (NetworkManager.Instance.IsConnecting) return; // the hub's background attempt carries on
+            Interlocked.Exchange(ref _pendingConnectedSignal, 0);
+            Console.WriteLine($"[Multiplayer] Starting connection attempt 1/{MAX_CONNECTION_ATTEMPTS}...");
+            StartConnection();
+        }
 
+        /// <summary>Hooks the connection events (once) and connects.</summary>
+        private void StartConnection()
+        {
             // Subscribe cleanly without duplicate handlers on reconnect
             NetworkManager.Instance.OnConnected -= OnConnected;
             NetworkManager.Instance.OnConnected += OnConnected;
@@ -1333,8 +1266,6 @@ namespace FunkyMakerPlayer.Multiplayer
             NetworkManager.Instance.OnConnectionError += OnNetworkConnectionError;
             NetworkManager.Instance.OnLevelListReceived -= OnLevelListReceived;
             NetworkManager.Instance.OnLevelListReceived += OnLevelListReceived;
-
-            Console.WriteLine($"[Multiplayer] Starting connection attempt 1/{MAX_CONNECTION_ATTEMPTS}...");
             NetworkManager.Instance.Connect(_username);
         }
         
@@ -1481,9 +1412,13 @@ namespace FunkyMakerPlayer.Multiplayer
             }
         }
 
+        /// <summary>
+        /// Connected: asks for the official levels, leaderboard and match history. From the "Connecting"
+        /// screen it then opens the room browser; from the hub (background connection) it stays there.
+        /// </summary>
         private void CompleteServerConnection()
         {
-            if (_state != MenuState.Connecting || !NetworkManager.Instance.IsConnected)
+            if ((_state != MenuState.Connecting && _state != MenuState.MainMenu) || !NetworkManager.Instance.IsConnected)
             {
                 Console.WriteLine($"[Multiplayer] Ignoring connection completion in state {_state} (IsConnected={NetworkManager.Instance.IsConnected})");
                 return;
@@ -1495,7 +1430,7 @@ namespace FunkyMakerPlayer.Multiplayer
             _connectionRetryTimer = 0f;
             CheckServerInfo();
             NetworkManager.Instance.EnableAutoReconnect(true);
-            OpenRoomBrowser();
+            if (_state == MenuState.Connecting) OpenRoomBrowser();
             NetworkManager.Instance.RequestOfficialLevels();
             NetworkManager.Instance.RequestGlobalLeaderboard(0, 50);
             NetworkManager.Instance.RequestMatchHistory(null, 0, 50);
@@ -2149,101 +2084,6 @@ namespace FunkyMakerPlayer.Multiplayer
             }
         }
 
-        private void DrawMainMenuModern(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, int screenHeight)
-        {
-            _clickableAreas.Clear();
-            float uiScale = GetUiScale(screenWidth, screenHeight);
-
-            DrawPlayerIdentityChip(sb, font, pixel, Px(24, uiScale, 12), Px(18, uiScale, 10), uiScale);
-            DrawGameplaySettingsButton(sb, font, pixel, Px(24, uiScale, 12), Px(64, uiScale, 44), uiScale);
-
-            // Hero Header
-            int heroTop = Px(74, uiScale, 52);
-            int titleSize = FontPx(44, uiScale, 26, 68);
-            string title = "MULTIPLAYER";
-            Vector2 titleSz = MeasureText(font, title, titleSize);
-            float titleX = screenWidth / 2f - titleSz.X / 2f;
-
-            // Subtle cyan/magenta accent echo behind hero title
-            DrawText(sb, font, title, new Vector2(titleX + 3, heroTop + 3), new Color(255, 68, 136) * (0.18f * _fadeAlpha), titleSize);
-            float titlePulse = (float)Math.Sin(_pulseTimer * 0.7f) * 0.1f + 0.9f;
-            DrawText(sb, font, title, new Vector2(titleX, heroTop), ACCENT_PRIMARY * titlePulse * _fadeAlpha, titleSize, shadow: true);
-
-            int accentY = heroTop + (int)MathF.Ceiling(titleSz.Y) + Px(6, uiScale);
-            int lineW = ClampUi((int)(titleSz.X * 0.92f), Px(180, uiScale), screenWidth - 80);
-            int lineX = screenWidth / 2 - lineW / 2;
-            sb.Draw(pixel, new Rectangle(lineX, accentY, lineW, Math.Max(2, Px(3, uiScale))), ACCENT_PRIMARY * (0.55f * _fadeAlpha));
-
-            string subtitle = "Rooms for 2-8 players: Versus, Teams & Mirror, global rankings";
-            int subSize = FontPx(15, uiScale, 12, 22);
-            Vector2 subSz = MeasureText(font, subtitle, subSize);
-            int subY = accentY + Px(12, uiScale);
-            DrawText(sb, font, subtitle, new Vector2(screenWidth / 2f - subSz.X / 2f, subY), TEXT_SECONDARY * _fadeAlpha, subSize);
-
-            int footerY = DrawFooterBar(sb, font, pixel, screenWidth, screenHeight, uiScale,
-                FunkyMakerPlayer.UI.PointerInput.IsTouch ? "Tap an option  |  Back gesture: return"
-                    : "UP/DOWN or MOUSE: Navigate  |  ENTER or CLICK: Select  |  ESC: Back");
-
-            // Vertical stack of 4 sleek option cards framed cleanly between hero and footer
-            int contentTop = subY + (int)MathF.Ceiling(subSz.Y) + Px(20, uiScale);
-            int availableH = Math.Max(200, footerY - contentTop - Px(16, uiScale));
-            int cardSpacing = Math.Clamp(Px(14, uiScale), 8, 22);
-            int cardHeight = ClampUi((availableH - cardSpacing * 3) / 4, 48, Px(84, uiScale));
-            int totalStackH = cardHeight * 4 + cardSpacing * 3;
-            int startY = contentTop + Math.Max(0, (availableH - totalStackH) / 2);
-            int cardWidth = ClampUi(Px(460, uiScale), 300, screenWidth - Px(60, uiScale));
-            int cardX = screenWidth / 2 - cardWidth / 2;
-
-            string[] options = { "CONNECT TO SERVER", "LEADERBOARD", "SETTINGS", "BACK TO MENU" };
-            string[] sublabels =
-            {
-                "Browse rooms or create your own",
-                "Global top players, match history & your stats",
-                "Profile name, player color, HUD & sync options",
-                "Return to the main title menu"
-            };
-            int[] iconKinds = { 0, 1, 2, 3 };
-            Color[] accentColors = { ACCENT_SUCCESS, ACCENT_PRIMARY, ACCENT_WARNING, ACCENT_ERROR };
-
-            int optTitleSize = FontPx(20, uiScale, 14, 28);
-            int optSubSize = FontPx(13, uiScale, 10, 18);
-
-            for (int i = 0; i < options.Length; i++)
-            {
-                bool selected = i == _selection;
-                int cardY = startY + i * (cardHeight + cardSpacing);
-                _clickableAreas.Add(new Rectangle(cardX, cardY, cardWidth, cardHeight));
-
-                DrawCard(sb, font, pixel, cardX, cardY, cardWidth, cardHeight, "", "", selected, glowing: true, accentOverride: accentColors[i]);
-
-                // Icon badge box on left
-                int iconBoxSize = ClampUi(cardHeight - Px(22, uiScale), 28, Px(52, uiScale));
-                int iconBoxX = cardX + Px(18, uiScale);
-                int iconBoxY = cardY + (cardHeight - iconBoxSize) / 2;
-                Color cAccent = accentColors[i];
-                sb.Draw(pixel, new Rectangle(iconBoxX, iconBoxY, iconBoxSize, iconBoxSize), cAccent * ((selected ? 0.22f : 0.1f) * _fadeAlpha));
-                DrawBorder(sb, pixel, iconBoxX, iconBoxY, iconBoxSize, iconBoxSize, cAccent * ((selected ? 0.85f : 0.35f) * _fadeAlpha), 1);
-                DrawMenuIcon(sb, pixel, iconBoxX + iconBoxSize / 2, iconBoxY + iconBoxSize / 2, iconBoxSize - Px(12, uiScale), iconKinds[i], selected ? cAccent : cAccent * 0.7f);
-
-                // Title & subtitle
-                int textX = iconBoxX + iconBoxSize + Px(16, uiScale);
-                Vector2 tSz = MeasureText(font, options[i], optTitleSize);
-                Vector2 sSz = MeasureText(font, sublabels[i], optSubSize);
-                float textBlockH = tSz.Y + sSz.Y + 2f;
-                float topTextY = cardY + (cardHeight - textBlockH) / 2f;
-
-                DrawText(sb, font, options[i], new Vector2(textX, topTextY), (selected ? TEXT_PRIMARY : TEXT_SECONDARY) * _fadeAlpha, optTitleSize, shadow: selected);
-                DrawText(sb, font, sublabels[i], new Vector2(textX, topTextY + tSz.Y + 2f), (selected ? TEXT_SECONDARY : TEXT_DISABLED) * _fadeAlpha, optSubSize);
-
-                // Right chevron on selected card
-                if (selected)
-                {
-                    Vector2 arrowSz = MeasureText(font, ">", optTitleSize);
-                    DrawText(sb, font, ">", new Vector2(cardX + cardWidth - Px(28, uiScale) - arrowSz.X, cardY + (cardHeight - arrowSz.Y) / 2f), cAccent * _fadeAlpha, optTitleSize);
-                }
-            }
-        }
-
         private void DrawConnectingModern(SpriteBatch sb, SpriteFont font, Texture2D pixel, int screenWidth, int screenHeight)
         {
             float uiScale = GetUiScale(screenWidth, screenHeight);
@@ -2394,6 +2234,10 @@ namespace FunkyMakerPlayer.Multiplayer
         public void ResetExitFlag()
         {
             _wantsExit = false;
+            _hubConnectTried = false; // connect again next time the online menu opens
+            _hubMenuOpen = false;
+            _hubSelection = HubRooms;
+            _profile = null;
         }
 
         /// <summary>
@@ -2886,7 +2730,8 @@ namespace FunkyMakerPlayer.Multiplayer
         {
             if (_inputCooldown > 0f) return;
 
-            // RECENT MATCHES: ENTER / click opens a match's full standings; while open it takes all input.
+            // A player's profile (TOP PLAYERS) or a match's standings (RECENT MATCHES) takes all input while open.
+            if (UpdateProfilePopup(kb, mouse)) return;
             if (UpdateMatchDetail(kb, mouse)) return;
 
             // Back via ESC button or key
@@ -2933,6 +2778,24 @@ namespace FunkyMakerPlayer.Multiplayer
                 _leaderboardScrollOffset = 0;
                 _inputCooldown = INPUT_COOLDOWN_TIME;
                 return;
+            }
+
+            // TOP PLAYERS: ENTER / click opens the player's profile
+            if (_leaderboardTab == 0)
+            {
+                var top = LeaderboardManager.Instance.GetTopPlayers(50);
+                int open = -1;
+                if (IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space))
+                    open = _leaderboardSelection;
+                else if (IsLeftClickReleased(mouse))
+                    for (int k = 0; k < _clickableAreas.Count; k++)
+                        if (_clickableAreas[k].Contains(mouse.X, mouse.Y)) { open = k + _leaderboardScrollOffset; break; }
+                if (open >= 0 && open < top.Count)
+                {
+                    _leaderboardSelection = open;
+                    OpenProfile(top[open]);
+                    return;
+                }
             }
 
             // Navigate items with UP/DOWN and Mouse Wheel
@@ -2999,8 +2862,8 @@ namespace FunkyMakerPlayer.Multiplayer
             int rightAnchor = _backButtonRect != Rectangle.Empty ? _backButtonRect.Left - gap : screenWidth - Px(24, uiScale, 12);
             {
                 string syncLabel = _leaderboardSyncInFlight
-                    ? "Syncing..."
-                    : (_leaderboardSyncedOnline ? "Online Synced" : "Sync Online");
+                    ? "Refreshing..."
+                    : (_leaderboardSyncedOnline ? "Up to date" : "Refresh");
                 Color syncAccent = _leaderboardSyncInFlight
                     ? ACCENT_WARNING
                     : (_leaderboardSyncedOnline ? ACCENT_SUCCESS : ACCENT_PRIMARY);
@@ -3061,9 +2924,12 @@ namespace FunkyMakerPlayer.Multiplayer
             }
 
             int footerY = DrawFooterBar(sb, font, pixel, screenWidth, screenHeight, uiScale,
-                _leaderboardTab == 1
-                    ? "LEFT/RIGHT: Switch Tab  |  UP/DOWN or WHEEL: Scroll  |  ENTER / CLICK: Details  |  ESC: Back"
-                    : "LEFT/RIGHT: Switch Tab  |  UP/DOWN or WHEEL: Scroll  |  ESC: Back");
+                _leaderboardTab switch
+                {
+                    0 => "LEFT/RIGHT: Switch Tab  |  UP/DOWN or WHEEL: Scroll  |  ENTER / CLICK: Profile  |  ESC: Back",
+                    1 => "LEFT/RIGHT: Switch Tab  |  UP/DOWN or WHEEL: Scroll  |  ENTER / CLICK: Details  |  ESC: Back",
+                    _ => "LEFT/RIGHT: Switch Tab  |  UP/DOWN or WHEEL: Scroll  |  ESC: Back",
+                });
 
             int panelW = ClampUi(Px(960, uiScale), 360, screenWidth - Px(60, uiScale));
             int panelY = tabY + tabH + Px(14, uiScale, 8);
@@ -3087,8 +2953,15 @@ namespace FunkyMakerPlayer.Multiplayer
 
             if (_matchDetail != null)
                 DrawMatchDetail(sb, font, pixel, uiScale, screenWidth, screenHeight, _matchDetail);
+            if (_profile != null)
+                DrawProfilePopup(sb, font, pixel, uiScale, screenWidth, screenHeight);
         }
 
+        /// <summary>
+        /// TOP PLAYERS (fork, 2026-12-23: was a 6-column table): one row per player in rank order, with a big
+        /// rank badge (gold / silver / bronze for the top 3), picture, name, a record line (W / D / L, win rate,
+        /// last played) and the ELO on the right. #1 is framed in gold, your row has a green accent.
+        /// </summary>
         private void DrawTopPlayersTab(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int panelX, int panelY, int panelW, int panelH)
         {
             var topPlayers = LeaderboardManager.Instance.GetTopPlayers(50);
@@ -3100,93 +2973,88 @@ namespace FunkyMakerPlayer.Multiplayer
                 return;
             }
 
-            int headerY = panelY + Px(16, uiScale);
-            int headerFont = FontPx(13, uiScale, 10, 26);
-            int rowFont = FontPx(16, uiScale, 12, 30);
-            // Rows as tall as their text needs and as many as fit (fork, 2026-11-28; was always 7)
-            int rowH = Math.Max(Px(40, uiScale, 32), (int)MeasureText(font, "Ag", rowFont).Y + Px(14, uiScale, 8));
-            int rowGap = Px(6, uiScale, 4);
-            int listTopPre = headerY + Px(26, uiScale) + Px(10, uiScale);
-            int availHPre = Math.Max(rowH, panelY + panelH - Px(14, uiScale) - listTopPre);
-            _leaderboardVisible = Math.Max(1, (availHPre + rowGap) / (rowH + rowGap));
+            int nameFont = FontPx(19, uiScale, 13, 32);
+            int lineFont = FontPx(13, uiScale, 10, 22);
+            int nameH = (int)MeasureText(font, "Ag", nameFont).Y;
+            int lineH = (int)MeasureText(font, "Ag", lineFont).Y;
+            int rowH = Math.Max(Px(64, uiScale, 48), nameH + lineH + Px(20, uiScale, 12));
+            int rowGap = Px(8, uiScale, 5);
+            int padX = Px(20, uiScale, 10);
+            int listTop = panelY + Px(14, uiScale, 8);
+            int availH = Math.Max(rowH, panelY + panelH - Px(14, uiScale) - listTop);
+            _leaderboardVisible = Math.Max(1, (availH + rowGap) / (rowH + rowGap));
             _leaderboardScrollOffset = Math.Clamp(_leaderboardScrollOffset, 0, Math.Max(0, topPlayers.Count - _leaderboardVisible));
             AdjustLeaderboardScroll();
             bool hasScroll = topPlayers.Count > _leaderboardVisible;
-            int padX = Px(24, uiScale, 12);
             int usableW = panelW - padX * 2 - (hasScroll ? Px(18, uiScale, 12) : 0);
-
-            int col1X = panelX + padX + Px(12, uiScale);
-            int col2X = panelX + padX + Px(96, uiScale);
-            int col3X = panelX + padX + (int)(usableW * 0.48f);
-            int col4X = panelX + padX + (int)(usableW * 0.62f);
-            int col5X = panelX + padX + (int)(usableW * 0.74f);
-            int col6X = panelX + padX + (int)(usableW * 0.87f);
-
-            DrawText(sb, font, "RANK", new Vector2(col1X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-            DrawText(sb, font, "PLAYER", new Vector2(col2X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-            DrawText(sb, font, "ELO", new Vector2(col3X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-            DrawText(sb, font, "W / L", new Vector2(col4X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-            DrawText(sb, font, "WIN %", new Vector2(col5X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-            DrawText(sb, font, "SCORE", new Vector2(col6X, headerY), ACCENT_WARNING * _fadeAlpha, headerFont);
-
-            int divY = headerY + Px(26, uiScale);
-            sb.Draw(pixel, new Rectangle(panelX + padX, divY, usableW, 1), Color.White * (0.1f * _fadeAlpha));
-
-            int listTop = divY + Px(10, uiScale);
-            int availH = availHPre;
 
             int startIdx = _leaderboardScrollOffset;
             int endIdx = Math.Min(startIdx + _leaderboardVisible, topPlayers.Count);
             string localId = MultiplayerSettings.Instance.OnlinePlayerId;
+            Color gold = new Color(255, 215, 0);
 
             for (int i = startIdx; i < endIdx; i++)
             {
                 var player = topPlayers[i];
-                bool selected = i == _leaderboardSelection;
+                bool selected = i == _leaderboardSelection && _profile == null;
                 bool isSelf = !string.IsNullOrWhiteSpace(localId) && player.PlayerId == localId;
-                int displayIdx = i - startIdx;
-                int currentY = listTop + displayIdx * (rowH + rowGap);
+                bool first = player.Rank == 1;
+                int y = listTop + (i - startIdx) * (rowH + rowGap);
+                var row = new Rectangle(panelX + padX, y, usableW, rowH);
+                _clickableAreas.Add(row);
 
-                var rowRect = new Rectangle(panelX + padX, currentY, usableW, rowH);
-                _clickableAreas.Add(rowRect);
+                Color bg = selected ? BG_LIGHT : isSelf ? new Color(24, 34, 48) : BG_DARK;
+                Color border = selected ? ACCENT_PRIMARY : first ? gold * 0.85f : isSelf ? ACCENT_SUCCESS * 0.5f : Color.White * 0.04f;
+                DrawPanel(sb, pixel, row.X, row.Y, row.Width, row.Height, bg, border, selected || first ? 2 : 1,
+                    selected ? ACCENT_PRIMARY : first ? gold : isSelf ? ACCENT_SUCCESS : null);
 
-                Color rowBg = selected ? BG_LIGHT : (isSelf ? new Color(24, 34, 48) : BG_DARK);
-                Color rowBorder = selected ? ACCENT_PRIMARY : (isSelf ? ACCENT_SUCCESS * 0.5f : Color.White * 0.04f);
-                DrawPanel(sb, pixel, rowRect.X, rowRect.Y, rowRect.Width, rowRect.Height, rowBg, rowBorder, selected ? 2 : 1, selected ? ACCENT_PRIMARY : (isSelf ? ACCENT_SUCCESS : null));
+                // Rank badge: a square with the number, filled for the top 3
+                int pad = Px(8, uiScale, 5);
+                int badge = rowH - pad * 2;
+                var badgeRect = new Rectangle(row.X + Px(12, uiScale, 8), y + pad, badge, badge);
+                Color rc = RankColor(player.Rank);
+                bool podium = player.Rank is > 0 and <= 3;
+                sb.Draw(pixel, badgeRect, (podium ? rc * 0.85f : BG_LIGHT) * _fadeAlpha);
+                DrawBorder(sb, pixel, badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, (podium ? Color.White * 0.5f : rc * 0.5f) * _fadeAlpha, 2);
+                string rankText = player.Rank > 0 ? player.Rank.ToString() : "-";
+                int rankFont = FontPx(26, uiScale, 14, 44);
+                Vector2 rsz = MeasureText(font, rankText, rankFont);
+                while (rankFont > 12 && rsz.X > badge - Px(8, uiScale)) { rankFont--; rsz = MeasureText(font, rankText, rankFont); }
+                DrawText(sb, font, rankText, new Vector2(badgeRect.X + (badge - rsz.X) / 2f, badgeRect.Y + (badge - rsz.Y) / 2f),
+                    (podium ? new Color(30, 24, 10) : TEXT_PRIMARY) * _fadeAlpha, rankFont);
 
-                Color rankColor = player.Rank switch
-                {
-                    1 => new Color(255, 215, 0),
-                    2 => new Color(205, 212, 224),
-                    3 => new Color(218, 138, 65),
-                    _ => TEXT_SECONDARY
-                };
-                int rankFont = FontPx(12, uiScale, 10, 24);
-                int badgeH = Math.Max(Px(24, uiScale, 18), (int)MeasureText(font, "Ag", rankFont).Y + Px(6, uiScale, 4));
-                DrawPillBadge(sb, font, pixel, col1X, currentY + (rowH - badgeH) / 2, badgeH, $"#{player.Rank}", rankColor, rankFont, 8, filledStrong: player.Rank <= 3);
+                int av = badge;
+                int avX = badgeRect.Right + Px(14, uiScale, 8);
+                DrawAvatar(sb, font, player.Avatar, new Rectangle(avX, y + pad, av, av), player.ColorHue, player.Username, _fadeAlpha);
 
-                int swatchSz = Math.Max(Px(16, uiScale, 12), rowH - Px(10, uiScale, 6));
-                DrawAvatar(sb, font, player.Avatar, new Rectangle(col2X, currentY + (rowH - swatchSz) / 2, swatchSz, swatchSz), player.ColorHue, player.Username, _fadeAlpha);
+                // Right: ELO
+                int eloFont = FontPx(24, uiScale, 15, 40);
+                string elo = player.EloRating.ToString();
+                Vector2 esz = MeasureText(font, elo, eloFont);
+                string eloLabel = "ELO RATING";
+                Vector2 elsz = MeasureText(font, eloLabel, lineFont);
+                float rightW = Math.Max(esz.X, elsz.X);
+                float rightX = row.Right - Px(20, uiScale, 10) - rightW;
+                float blockY = y + (rowH - (elsz.Y + esz.Y)) / 2f;
+                DrawText(sb, font, eloLabel, new Vector2(rightX + (rightW - elsz.X) / 2f, blockY), TEXT_DISABLED * _fadeAlpha, lineFont);
+                DrawText(sb, font, elo, new Vector2(rightX + (rightW - esz.X) / 2f, blockY + elsz.Y), ACCENT_SECONDARY * _fadeAlpha, eloFont, shadow: true);
 
-                float maxUserW = Math.Max(60f, col3X - (col2X + swatchSz + Px(20, uiScale)));
-                string pName = TruncateToWidth(font, string.IsNullOrWhiteSpace(player.Username) ? "Player" : player.Username, maxUserW, rowFont);
-                Vector2 nameSz = MeasureText(font, pName, rowFont);
-                float textCenterY = currentY + (rowH - nameSz.Y) / 2f;
-                DrawText(sb, font, pName, new Vector2(col2X + swatchSz + Px(10, uiScale), textCenterY),
-                    NameColor(player.ColorHue) * _fadeAlpha, rowFont, shadow: selected);
-
-                DrawText(sb, font, player.EloRating.ToString(), new Vector2(col3X, textCenterY), ACCENT_SECONDARY * _fadeAlpha, rowFont);
-                DrawText(sb, font, $"{player.Wins}/{player.Losses}", new Vector2(col4X, textCenterY), TEXT_SECONDARY * _fadeAlpha, rowFont);
-
-                Color winRateColor = player.WinRate >= 60 ? ACCENT_SUCCESS : (player.WinRate >= 40 ? ACCENT_WARNING : ACCENT_ERROR);
-                DrawText(sb, font, $"{player.WinRate:F1}%", new Vector2(col5X, textCenterY), winRateColor * _fadeAlpha, rowFont);
-                DrawText(sb, font, FormatScore(player.TotalScore), new Vector2(col6X, textCenterY), TEXT_PRIMARY * _fadeAlpha, rowFont);
+                // Middle: name, divider, record line
+                int textX = avX + av + Px(14, uiScale, 8);
+                float maxW = Math.Max(60f, rightX - Px(24, uiScale) - textX);
+                float ny = y + (rowH - (nameH + lineH + Px(6, uiScale))) / 2f;
+                string pName = TruncateToWidth(font, string.IsNullOrWhiteSpace(player.Username) ? "Player" : player.Username, maxW, nameFont);
+                DrawText(sb, font, pName, new Vector2(textX, ny), NameColor(player.ColorHue) * _fadeAlpha, nameFont, shadow: selected);
+                int divY = (int)(ny + nameH + Px(2, uiScale));
+                sb.Draw(pixel, new Rectangle(textX, divY, (int)maxW, 1), Color.White * (0.08f * _fadeAlpha));
+                string record = $"{player.Wins}W  {player.Draws}D  {player.Losses}L   ·   {player.WinRate:F1}%";
+                if (player.LastPlayedTimestamp > 0) record += $"   ·   Last played: {MatchHistoryEntry.FormatTimeAgo(player.LastPlayedTimestamp)}";
+                record = TruncateToWidth(font, record, maxW, lineFont);
+                DrawText(sb, font, record, new Vector2(textX, divY + Px(4, uiScale)), TEXT_SECONDARY * _fadeAlpha, lineFont);
             }
 
             if (hasScroll)
-            {
                 DrawScrollBar(sb, pixel, panelX + padX + usableW + Px(10, uiScale), listTop, availH, topPlayers.Count, _leaderboardVisible, _leaderboardScrollOffset, ACCENT_PRIMARY);
-            }
         }
 
         private void DrawMyStatsTab(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int panelX, int panelY, int panelW, int panelH)

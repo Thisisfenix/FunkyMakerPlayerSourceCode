@@ -25,6 +25,14 @@ namespace FunkyMakerPlayer.Multiplayer
                     OpenLoginDialog();
                     break;
                 case "songs": Room.DevFill(songSelect: true); EnterWaitingRoom(); _awaitingRoomState = 0f; OpenSongSelect(); break;
+                case "hubmenu": _hubMenuOpen = true; break;
+                case "profile": OpenOwnProfile(); break;
+                case "topprofile":
+                    _leaderboardTab = 0;
+                    TransitionToState(MenuState.Leaderboard);
+                    var top = LeaderboardManager.Instance.GetTopPlayers(50);
+                    if (top.Count > 0) OpenProfile(top[0]);
+                    break;
                 case "detail":
                     _leaderboardTab = 1;
                     TransitionToState(MenuState.Leaderboard);

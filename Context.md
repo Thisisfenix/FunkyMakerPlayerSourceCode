@@ -312,6 +312,8 @@ Notes:
 │   │   ├── NetworkPackets.cs    ping, official level list, leaderboard / history DTOs
 │   │   ├── MultiplayerMenu.cs   online menu core + settings + leaderboard (partial, §12.2)
 │   │   ├── MultiplayerMenu.MatchHistory.cs  leaderboard RECENT MATCHES cards + match detail popup (§12.2)
+│   │   ├── MultiplayerMenu.Hub.cs     online hub (MainMenu state): tiles, auto-connect, ≡ menu, player card (§12.2)
+│   │   ├── MultiplayerMenu.Profile.cs player profile popup (§12.2)
 │   │   ├── MultiplayerMenu.Rooms.cs / .RoomBrowser.cs / .RoomSettings.cs / .WaitingRoom.cs /
 │   │   │   .SongSelect.cs      room screens (§12.2)
 │   │   ├── MultiplayerMenu.LevelFiles.cs    LOCAL list auto-refresh / import / delete
@@ -2912,10 +2914,29 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
 
 ### 12.2 Menus (`MultiplayerMenu*.cs`)
 
-States: `MainMenu` → `Connecting` → `RoomBrowser` → `RoomSettings` (create / edit / view) →
+States: `MainMenu` (the hub) → `Connecting` → `RoomBrowser` → `RoomSettings` (create / edit / view) →
 `WaitingRoom` ↔ `SongSelect`; plus `Settings`, `Leaderboard`.
-- **Room browser** (`.RoomBrowser.cs`): search box (F), "Hide password rooms" (H), Refresh (R),
-  CREATE ROOM (C); cards with OPEN / PASSWORD, name, mode, host, song being played (+ stars), a square
+- **Hub** (`.Hub.cs`, 2026-12-23, owner's redesign, see memory "online menu redesign"; structure
+  inspired by a console maker game's online menu, own look): tiles ROOMS (teal) and LEADERBOARDS
+  (purple) on top, an "ONLINE" title with the connection status between the rows, then three locked
+  "???" tiles (future Online Levels / Weekly Challenge / Marathon; activating one shows the
+  "Coming soon" toast). Right = player card (avatar, name, rank / ELO, W/D/L, win rate; guests:
+  "Log in with Discord"); top left = identity chip, top right = ≡ menu (ONLINE SETTINGS / GAME
+  SETTINGS / EXIT ONLINE). Arrows move by a neighbour table (`HubNeighbour`), ENTER / click
+  activates, ESC leaves online. **Auto-connect:** the hub starts one background connection per
+  visit (`StartConnection`, no Connecting screen); "Offline · Click to retry" retries. ROOMS opens
+  the browser when connected, else the old Connecting screen (`ConnectToServer`). While on the hub
+  connection errors are silent; a disconnect only toasts and returns to the hub from room screens.
+  The old Connect / Leaderboard / Settings / Back list is gone (`UpdateMainMenu` /
+  `DrawMainMenuModern` now live in `.Hub.cs`).
+- **Player profile** (`.Profile.cs`): popup over the hub or the leaderboard, opened from the hub card
+  (own) and from TOP PLAYERS rows (ENTER / click). Header (avatar, name, RANK / ELO pills, last
+  played), 6 stat tiles (matches, win rate, W/D/L, best score, best combo, best accuracy) and up to 5
+  recent matches (mode, level, place, ELO ±, time ago) from `LeaderboardManager`; height fits the
+  content. ESC / ENTER / SPACE / click closes.
+- **Room browser** (`.RoomBrowser.cs`): header ROOMS; left sidebar = CREATE ROOM (C), search box
+  (F), "Hide password rooms" (H), Refresh (R); list on the right. ESC returns to the hub and keeps the
+  connection (it used to disconnect); cards with OPEN / PASSWORD, name, mode, host, song being played (+ stars), a square
   per player (hover = name), players / max. Password prompt overlay. Polls `ListRooms` every 3 s.
 - **Room settings** (`.RoomSettings.cs`): name (fixed after creation), mode, song selection (turns /
   host only), privacy + password, player limit 2..`NetworkManager.MaxRoomPlayers` (server env
@@ -2936,7 +2957,10 @@ States: `MainMenu` → `Connecting` → `RoomBrowser` → `RoomSettings` (create
   (3 rows per notch on desktop, 1 on Android), the highlight stays in view (it used to only move the highlight). LOCAL (`.LocalRows.cs`)
   lists only levels you may pick (server `Pickable`): `YOUR LEVELS` + `FROM <player>` sections with
   holders in the details card; I imports, DEL deletes your own. ENTER picks and returns to the waiting room.
-- **Leaderboard** (`MultiplayerMenu.cs` `DrawLeaderboardModern`, tab 1 = RECENT MATCHES in
+- **Leaderboard** (`MultiplayerMenu.cs` `DrawLeaderboardModern`; TOP PLAYERS = ranked rows (rank
+  square gold / silver / bronze, avatar, name, W D L · win % · last played, ELO on the right; #1
+  framed), ordered by rank: `GetTopPlayers` used to order by total score, so ranks showed out of
+  order; the sync button reads Refresh / Refreshing... / Up to date; tab 1 = RECENT MATCHES in
   `.MatchHistory.cs`, 2026-11-26): the server's match history (`GET /api/leaderboard` +
   `MatchHistoryResponsePacket`) carries every room round: `Mode` (versus / teams / mirror; empty =
   old 1v1 duel), `Players[]` (place, team −1 / 0 Player / 1 Enemy, side, score, accuracy, max combo,
@@ -4264,7 +4288,8 @@ true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | onlin
 folderaccess | notice | level | play | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `play` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
 `play` also starts the song by itself on the loading screen, with no pause;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
-`create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), and
+`create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), `hubmenu`
+(hub ≡ menu open), `profile` (own profile over the hub), `topprofile` (first TOP PLAYERS profile), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,
 `RoomClient.Dev.cs`, so those screens can be checked without the server; `notice` shows the
 `NoticeWindow`; `arrows:<mode>` opens the ADD ARROWS creator, `ArrowsMenu.DevOpen`: `xml…` / `fmm…` /

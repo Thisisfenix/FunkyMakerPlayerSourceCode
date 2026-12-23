@@ -209,26 +209,26 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>
         /// Get formatted time ago (e.g., "2 hours ago", "5 days ago")
         /// </summary>
-        public string TimeAgo
+        public string TimeAgo => FormatTimeAgo(Timestamp);
+
+        /// <summary>"Just now", "5 min ago", "3h ago", "2d ago", "1w ago" or the date, for a Unix time in seconds.</summary>
+        public static string FormatTimeAgo(long unixSeconds)
         {
-            get
-            {
-                var matchTime = DateTimeOffset.FromUnixTimeSeconds(Timestamp);
-                var elapsed = DateTimeOffset.UtcNow - matchTime;
-                
-                if (elapsed.TotalMinutes < 1)
-                    return "Just now";
-                if (elapsed.TotalMinutes < 60)
-                    return $"{(int)elapsed.TotalMinutes} min ago";
-                if (elapsed.TotalHours < 24)
-                    return $"{(int)elapsed.TotalHours}h ago";
-                if (elapsed.TotalDays < 7)
-                    return $"{(int)elapsed.TotalDays}d ago";
-                if (elapsed.TotalDays < 30)
-                    return $"{(int)(elapsed.TotalDays / 7)}w ago";
-                
-                return matchTime.ToString("MMM dd, yyyy");
-            }
+            var time = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+            var elapsed = DateTimeOffset.UtcNow - time;
+
+            if (elapsed.TotalMinutes < 1)
+                return "Just now";
+            if (elapsed.TotalMinutes < 60)
+                return $"{(int)elapsed.TotalMinutes} min ago";
+            if (elapsed.TotalHours < 24)
+                return $"{(int)elapsed.TotalHours}h ago";
+            if (elapsed.TotalDays < 7)
+                return $"{(int)elapsed.TotalDays}d ago";
+            if (elapsed.TotalDays < 30)
+                return $"{(int)(elapsed.TotalDays / 7)}w ago";
+
+            return time.ToString("MMM dd, yyyy");
         }
         
         public MatchHistoryEntry()

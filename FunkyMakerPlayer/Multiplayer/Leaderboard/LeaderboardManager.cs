@@ -51,12 +51,15 @@ namespace FunkyMakerPlayer.Multiplayer
         public IReadOnlyList<MatchHistoryEntry> MatchHistory => _matchHistory.AsReadOnly();
         
         /// <summary>
-        /// Get top N players
+        /// Get top N players, in rank order (ELO, then total score: <see cref="UpdateRankings"/>).
+        /// It used to sort by total score while showing the ELO rank, so the list read #4, #2, #9, #1...
         /// </summary>
         public List<LeaderboardEntry> GetTopPlayers(int count = 10)
         {
             return _leaderboard
-                .OrderByDescending(e => e.TotalScore)
+                .OrderBy(e => e.Rank > 0 ? e.Rank : int.MaxValue)
+                .ThenByDescending(e => e.EloRating)
+                .ThenByDescending(e => e.TotalScore)
                 .Take(count)
                 .ToList();
         }
