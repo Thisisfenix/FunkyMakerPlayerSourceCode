@@ -145,20 +145,27 @@ public partial class Game1
     /// Skip Breaks jump (Game1.BreakSkip.cs): not a timeskip, so the run and its replay stay valid,
     /// it works while watching a replay (that's how playback repeats it) and safe frames keep their start.
     /// </param>
-    private void SeekSong(float targetTime, bool breakSkip = false)
+    /// <param name="replaySeek">
+    /// From <see cref="ReplaySeek"/>: the replayed strumlines were already played up to the target.
+    /// </param>
+    private void SeekSong(float targetTime, bool breakSkip = false, bool replaySeek = false)
     {
         if (_level == null) return;
-        if (!breakSkip)
+        if (!breakSkip && !replaySeek)
         {
-            // Replays (fork): seeking would desync the recording / the playback.
-            if (IsWatchingReplay) return;
+            // Replays (fork): a timeskip while watching jumps through the replay instead.
+            if (IsWatchingReplay)
+            {
+                ReplaySeek(targetTime);
+                return;
+            }
             InvalidateReplayRecording("timeskip");
             _runAssisted = true; // no personal best after a timeskip (fork)
         }
         targetTime = Math.Clamp(targetTime, 0f, _songEndTime - 0.1f);
 
         // ── Advance chart timing ─────────────────────────────────────────────
-        _pausedTime = _songStopwatch.Elapsed.TotalSeconds - targetTime / _runRate;
+        _pausedTime = _songStopwatch.Elapsed.TotalSeconds - targetTime / ClockRate;
         _songTime   = targetTime;
         _songBeats  = _songTime / 60f * (_level.Data.EffectiveBpm);
         // If paused, reset the pause start so accumulated pause time stays correct
@@ -166,74 +173,15 @@ public partial class Game1
 
         // ── Seek note renderers (skip notes before targetTime) ───────────────
         foreach (var r in _noteRenderers)
-            r.SeekTo(targetTime, keepStartTime: breakSkip);
+            if (!(replaySeek && r.ReplayInput != null)) r.SeekTo(targetTime, keepStartTime: breakSkip);
         // A backward seek rolls the player's stats back (NoteRenderer.SeekTo); max combo follows
         if (_noteRenderers.Count > 0) _playerMaxCombo = _noteRenderers[0].MaxCombo;
 
         // ── Seek events ──────────────────────────────────────────────────────
         _events?.SeekTo(targetTime);
 
-        // ── Reset character animators to idle ────────────────────────────────
-        // After seek, clear any active sing pose / hold so characters return to idle.
-        // Then check for active notes at targetTime and apply correct animations.
-        // IMPORTANT: Don't reset animations that were set by events - events have priority!
-        foreach (var anim in _objAnimators)
-        {
-            if (anim == null || !anim.IsCharacter) continue;
-            
-            // Skip if animation was set by an event - events control these animations
-            if (anim.IsSetByEvent) continue;
-            
-            anim.HoldUntil = -1f;
-            anim.SetAnimation(SpriteAnimator.IdleAnim);
-        }
-
-        // ── Apply animations for active notes at targetTime ──────────────────
-        // This ensures characters show the correct pose when seeking backward/forward
-        // during singing or shooting sequences.
-        var objs = _level.Scene.Objects;
-        for (int strumlineIdx = 0; strumlineIdx < _noteRenderers.Count; strumlineIdx++)
-        {
-            var renderer = _noteRenderers[strumlineIdx];
-            
-            // Check each lane for notes active at targetTime
-            for (int lane = 0; lane < NoteRenderer.LANE_COUNT; lane++)
-            {
-                // Find if there's a note active at targetTime in this lane
-                // A note is "active" if targetTime is within its hit window or hold duration
-                var strumline = _level.Data.Strumlines[strumlineIdx];
-                if (lane >= strumline.Count) continue;
-                
-                var notesInLane = strumline[lane];
-                FnmmNote? activeNote = null;
-                
-                foreach (var note in notesInLane)
-                {
-                    float noteStart = note.Start;
-                    float noteEnd = note.Start + note.Duration;
-                    
-                    // Check if targetTime is within the note's active period
-                    // (hit window before start + hold duration)
-                    float hitWindowStart = noteStart - NoteRenderer.HIT_WINDOW;
-                    if (targetTime >= hitWindowStart && targetTime <= noteEnd)
-                    {
-                        activeNote = note;
-                        break;
-                    }
-                }
-                
-                // If we found an active note, pose the strumline's characters exactly as a
-                // normal note hit would (same sing anim, all characters, event-locked ones skipped).
-                if (activeNote != null)
-                {
-                    float holdEnd = activeNote.Duration > 0.1f ? activeNote.Start + activeNote.Duration : -1f;
-                    FnmmSceneRenderer.TriggerCharacterSing(_level, _objAnimators, strumlineIdx, lane, targetTime, holdEnd);
-
-                    // Only process one active note per strumline (the first one found)
-                    break;
-                }
-            }
-        }
+        // ── Characters: the holds under way and the pose their last note left ─
+        _sing.Seek(_level, _objAnimators, targetTime);
 
         // ── Seek audio ───────────────────────────────────────────────────────────
         // In place when the current buffer covers the target (instant, no copy): copying the PCM

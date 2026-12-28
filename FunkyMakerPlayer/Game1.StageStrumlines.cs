@@ -111,7 +111,7 @@ public partial class Game1
         _stageStrumlinesActive = true;
 
         float sw = _rtWidth, sh = _rtHeight;
-        float basePs = Math.Min(sw / 1920f, sh / 1080f);  // world → screen scale at camera scale 1
+        float basePs = Math.Min(sw / (_events?.Camera.ViewWidth ?? 1920f), sh / (_events?.Camera.ViewHeight ?? 1080f));  // world → screen scale at camera scale 1
         // Camera zoom without the beat zoom (the camera matrix has it, so sizes bopped on every beat)
         float camScale = Math.Max(0.01f, _cameraManager?.GetEffectiveScale(_events?.Camera) ?? 1f);
         float fadeIn  = dt / StageStrumFadeInTime;

@@ -1767,6 +1767,10 @@ public static class FnmmSceneRenderer
         float camScale = events?.Camera.Scale ?? 1f;
         Matrix fixedWorldMatrix = cameraManager?.BuildFixedMatrix(sw, sh, isLandscape, camScale) ?? Matrix.Identity;
 
+        // Parallax reference, like FMM: the world point at the top-left corner of the view, taken from the
+        // camera matrix itself so beat zoom, shake and world limits are always included.
+        Vector2 viewCorner = Vector2.Transform(Vector2.Zero, Matrix.Invert(camMatrix));
+
         int currentMode = -1;
         bool currentBilinear = true;
 
@@ -1843,32 +1847,24 @@ public static class FnmmSceneRenderer
                 }
                 else if (!hasPositionEvents || hasTransformArray)
                 {
-                    Vector2 finalPos = new Vector2(pos.X, pos.Y);
-                    if (hasTransformArray)
-                    {
-                        Vec2 scrollFactor = obj.GetScrollFactor();
-                        var cam = events?.Camera;
-                        if (cam != null && (Math.Abs(scrollFactor.X - 1f) > 0.001f || Math.Abs(scrollFactor.Y - 1f) > 0.001f))
-                        {
-                            float clampedX = Math.Clamp(scrollFactor.X, 0.01f, 4.0f);
-                            float clampedY = Math.Clamp(scrollFactor.Y, 0.01f, 4.0f);
-                            finalPos.X = pos.X + cam.X * (1.0f - clampedX);
-                            finalPos.Y = pos.Y + cam.Y * (1.0f - clampedY);
-                        }
-                    }
-
-                    anim.Position = finalPos;
+                    Vec2 scrollFactor = obj.GetScrollFactor();
+                    anim.Position = new Vector2(pos.X, pos.Y);
                     anim.Scale = new Vector2(scale.X, scale.Y);
+                    anim.ScrollFactor = new Vector2(scrollFactor.X, scrollFactor.Y);
                 }
             }
+
+            // Also while the object moves (its scrollFactor moves with it). Fixed objects have no parallax in FMM.
+            anim.ParallaxOffset = obj.Fixed ? Vector2.Zero : viewCorner * (Vector2.One - anim.ScrollFactor);
 
             if (obj.Fixed)
             {
                 if (wantMode == 1 && !hasActiveTween)
                     anim.Position = new Vector2(pos.X * sw, pos.Y * sh);
 
-                float actual = Math.Min((float)sw / (CAM_W * camScale), (float)sh / (CAM_H * camScale));
-                float basePs = Math.Min((float)sw / CAM_W, (float)sh / CAM_H);
+                float viewW = isLandscape ? CAM_W : CAM_H, viewH = isLandscape ? CAM_H : CAM_W;
+                float actual = Math.Min(sw / (viewW * camScale), sh / (viewH * camScale));
+                float basePs = Math.Min(sw / viewW, sh / viewH);
                 anim.FixedPixelScale = Math.Min(actual, basePs);
             }
             else
@@ -2184,33 +2180,6 @@ public static class FnmmSceneRenderer
     }
 
     /// <summary>
-    /// Triggers the sing animation (1..4) and optional hold lock for all non-event-locked (including hidden)
-    /// characters assigned to <paramref name="strumlineIndex"/>.
-    /// </summary>
-    public static void TriggerCharacterSing(
-        FnmmLevel level,
-        SpriteAnimator?[] animators,
-        int strumlineIndex,
-        int lane,
-        float songTime,
-        float holdEnd = -1f)
-    {
-        var objs = level.Scene.Objects;
-        for (int j = 0; j < objs.Count && j < animators.Length; j++)
-        {
-            if ((int)objs[j].StrumLine != strumlineIndex) continue;
-            var anim = animators[j];
-            if (anim == null) continue;
-            if (anim.IsSetByEvent) continue;
-
-            int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
-            anim.SetAnimation(singAnim, setByEvent: false);
-            if (holdEnd > songTime)
-                anim.HoldUntil = holdEnd;
-        }
-    }
-
-    /// <summary>
     /// Computes an overview camera framing all visible stage objects (plus camera targets as fallback).
     /// </summary>
     public static (float x, float y, float scale) ComputeFitCamera(FnmmLevel level, SpriteAnimator?[] animators)
@@ -2257,7 +2226,7 @@ public static class FnmmSceneRenderer
         float cy = (minY + maxY) * 0.5f;
         float spanW = Math.Max(640f, maxX - minX);
         float spanH = Math.Max(360f, maxY - minY);
-        float scale = Math.Clamp(Math.Max(spanW / CAM_W, spanH / CAM_H) * 1.08f, 0.55f, 2.5f);
+        float scale = Math.Clamp(Math.Max(spanW / (level.Scene.Landscape ? CAM_W : CAM_H), spanH / (level.Scene.Landscape ? CAM_H : CAM_W)) * 1.08f, 0.55f, 2.5f);
         return (cx, cy, scale);
     }
 

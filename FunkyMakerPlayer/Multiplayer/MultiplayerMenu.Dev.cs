@@ -46,7 +46,11 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DevOpenFirstMatchDetail()
         {
             var m = LeaderboardManager.Instance.GetRecentMatches(50);
-            if (m.Count > 0) _matchDetail = m[0];
+            if (m.Count == 0) return;
+            _matchDetail = m[0];
+            // FMP_FAKE_REPLAY=1: show WATCH REPLAY with any saved replay (layout checks).
+            _matchDetailReplay = Replay.ReplayStore.FindByMatch(m[0].MatchId)
+                ?? (System.Environment.GetEnvironmentVariable("FMP_FAKE_REPLAY") != null ? System.Linq.Enumerable.FirstOrDefault(Replay.ReplayStore.List()) : null);
         }
     }
 }

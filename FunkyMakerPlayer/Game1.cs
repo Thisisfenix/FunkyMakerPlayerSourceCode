@@ -183,6 +183,8 @@ public partial class Game1 : Game
     // ── Scene objects: dynamic array of animators indexed by object index ──
     // Key = object index, matching scene.objects[i]
     private SpriteAnimator?[] _objAnimators = Array.Empty<SpriteAnimator?>();
+    private readonly CharacterSing _sing = new(); // which notes the characters are singing
+    private const int MissAnim = 5;
 
     // ── Note style (custom arrow sprites) ────────────────────────────────────
     private NoteStyle? _noteStyle;
@@ -1008,6 +1010,13 @@ public partial class Game1 : Game
         
         // Init UI components (health bar, game over overlay, timer bar, judgement overlay, etc.)
         _healthBar = new UI.HealthBar(_pixel, _spriteBatch);
+        _healthBar.RaceInitial = (text, center, color, px) =>
+        {
+            if (_font == null) return;
+            Vector2 size = _font.MeasureUi(text);
+            float scale = px / Math.Max(1f, size.Y);
+            _spriteBatch.DrawUiString(_font, text, center - size * scale / 2f, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        };
         _gameOverOverlay = new UI.GameOverOverlay(_pixel, _spriteBatch, _font);
         _timerBar = new UI.TimerBar(_pixel, _spriteBatch, _font);
         _judgementOverlay = new UI.JudgementOverlay(_spriteBatch, _font);
@@ -2156,6 +2165,14 @@ public partial class Game1 : Game
                 _settingsManager?.Open(onlineSettings);
                 if (tab > 0) _settingsManager?.SetTab(tab);
             }
+
+            // WATCH REPLAY in a match's standings (leaderboard): play it, then come back here.
+            if (_multiplayerMenu.WatchReplayRequest is { } watchReplay)
+            {
+                _multiplayerMenu.ConsumeWatchReplayRequest();
+                string? replayError = StartReplay(watchReplay, returnToOnline: true);
+                if (replayError != null) _multiplayerMenu.ShowReplayError(replayError);
+            }
             
             // Check if returning to freeplay
             if (_multiplayerMenu.ShouldExitToFreeplay())
@@ -2465,7 +2482,10 @@ public partial class Game1 : Game
             }
 
             if (_songTransition == null)
+            {
+                UpdateReplayControls(dt, ms); // watching a replay: the controls bar (Game1.ReplayWatch.cs)
                 UpdateGameplayWorld(gameTime, dt, kb, _prevKb);
+            }
         } // end if (_level != null)
 
         // ── Song transition update (only used for end-of-song → freeplay/multiplayer) ─────
@@ -2488,6 +2508,18 @@ public partial class Game1 : Game
                     ResetWindowTitle();
                     _freeplay?.Refresh();
                     _freeplay?.ResetInputCooldown();
+                    _level = null;
+                    RefreshActiveDiscordPresence(immediate: true);
+                }
+                else if (_replayReturnToOnline)
+                {
+                    // A replay started from the online leaderboard: back to the standings it came from.
+                    _replayReturnToOnline = false;
+                    _musicInst?.Stop();
+                    _gameplayPresenceStartUtc = null;
+                    _inMultiplayer = true;
+                    ResetWindowTitle();
+                    _multiplayerMenu?.ReturnFromReplay();
                     _level = null;
                     RefreshActiveDiscordPresence(immediate: true);
                 }
@@ -2776,7 +2808,7 @@ public partial class Game1 : Game
             }
             else if (_countdownOverlay != null)
             {
-                bool countdownComplete = _countdownOverlay.Update(dt * _runRate, _level.Data.EffectiveBpm);
+                bool countdownComplete = _countdownOverlay.Update(dt * ClockRate, _level.Data.EffectiveBpm);
                 _songTime = _countdownOverlay.GetSongTime(_level.Data.EffectiveBpm);
                 _songBeats = _songTime / 60f * _level.Data.EffectiveBpm;
 
@@ -2800,7 +2832,7 @@ public partial class Game1 : Game
             if (!_paused)
             {
                 double elapsedSeconds = _songStopwatch.Elapsed.TotalSeconds - _pausedTime;
-                _songTime = (float)(elapsedSeconds * _runRate); // Freeplay song rate (fork)
+                _songTime = (float)(elapsedSeconds * ClockRate); // Freeplay song rate × replay watch speed (fork)
             }
 
             _songBeats = _songTime / 60f * _level.Data.EffectiveBpm;
@@ -2861,21 +2893,22 @@ public partial class Game1 : Game
 
         // ── Note renderers ───────────────────────────────────────────────
         // Song-relative timers follow the Freeplay song rate (fork; 1 outside solo play)
-        float songDt = dt * _runRate;
+        float songDt = _paused ? 0f : dt * ClockRate; // replays: nothing moves while paused from the controls
         foreach (var renderer in _noteRenderers)
             renderer.Update(NoteTime, songDt, gameplayKb, gameplayPrevKb);
 
         if (_noteRenderers.Count > 0)
             _playerMaxCombo = Math.Max(_playerMaxCombo, _noteRenderers[0].Combo);
+        UpdateReplayPlayback(dt); // replays: the other players' tracks, the score bar (fork)
 
         _particleNoteSplash?.Update(gameTime);
 
         if (_started)
         {
+            // In this order, like FMM: the notes' poses, the events, then the animations move on
+            _sing.Apply(_level, _objAnimators, NoteTime);
             _events?.Update(_songTime, songDt);
-
-            foreach (var anim in _objAnimators)
-                anim?.Update(songDt, _songTime);
+            CharacterSing.Advance(_objAnimators, songDt);
 
             _healthBar?.Update(dt, _songTime, _level.Data.EffectiveBpm);
             if (_isMultiplayerMatch && _healthBar != null && _healthBar.OpponentIcon != null)
@@ -3058,10 +3091,13 @@ public partial class Game1 : Game
         try
         {
             if (DrawTestGate()) return;  // test build still gated (fork)
+            UpdateReplayStripSlide((float)gameTime.ElapsedGameTime.TotalSeconds); // before anything is placed
             DrawInternal(gameTime);
+            DrawReplayStrip(); // replays: the controls under the game picture (Game1.ReplayWatch.cs)
             DrawNoticeWindow();
 #if !ANDROID
             DrawDevModernColumns();
+            DrawDevRoomLoading();
             DevShotAfterDraw();
 #endif
         }
@@ -3550,7 +3586,7 @@ public partial class Game1 : Game
         if (_pauseMenu != null) _pauseMenu.Selection = 0;
         _songEndDelay = 0f;
 
-        bool toFreeplay = !_isMultiplayerMatch;
+        bool toFreeplay = !_isMultiplayerMatch && !_replayReturnToOnline;
         if (_isMultiplayerMatch)
         {
             QuitRoomMatch();
@@ -3781,8 +3817,7 @@ public partial class Game1 : Game
         // Usar CameraManager para construir la matriz con zoom beat-synced
         return _cameraManager?.BuildCameraMatrix(
             sw, sh, 
-            _events.Camera,
-            _events.HasCameraEvents
+            _events.Camera
         ) ?? Matrix.Identity;
     }
 

@@ -211,9 +211,6 @@ public static class VSliceExporter
     /// </summary>
     private sealed class CamSim
     {
-        // World and viewport of EventProcessor.CameraState.ClampToWorldBounds
-        private const float WorldW = 2160f, WorldH = 1920f, ViewW = 1920f, ViewH = 1080f;
-
         public float X, Y;                 // position target, already clamped
         public double PosEndMs = -1.0;     // end of the active position transition
         public float Scale = 1f, BaseScale = 1f;
@@ -234,24 +231,13 @@ public static class VSliceExporter
         {
             if (!ScaleActive(tMs)) return Scale;
             float k = (float)Math.Clamp((tMs - ScaleStartMs) / Math.Max(1.0, ScaleEndMs - ScaleStartMs), 0.0, 1.0);
-            float e = ScaleEase switch
-            {
-                "default" => 1f - MathF.Exp(-8f * k),
-                "expo" => 1f - MathF.Pow(2f, -10f * k),
-                "circ" => MathF.Sqrt(1f - MathF.Pow(k - 1f, 2f)),
-                "quad" => 1f - (1f - k) * (1f - k),
-                "cubic" => 1f - MathF.Pow(1f - k, 3f),
-                "sine" => MathF.Sin(k * MathF.PI / 2f),
-                _ => k
-            };
-            return ScaleFrom + (Scale - ScaleFrom) * e;
+            return Math.Max(ScaleFrom + (Scale - ScaleFrom) * FmmEase.Apply(ScaleEase, k), 0.01f);
         }
 
         public static (float X, float Y) Clamp(float x, float y, float scale)
         {
-            float hw = ViewW * scale * 0.5f, hh = ViewH * scale * 0.5f;
-            return (hw * 2f >= WorldW ? WorldW * 0.5f : Math.Clamp(x, hw, WorldW - hw),
-                    hh * 2f >= WorldH ? WorldH * 0.5f : Math.Clamp(y, hh, WorldH - hh));
+            var p = CameraState.LimitToWorld(x, y, scale);
+            return (p.X, p.Y);
         }
     }
 
@@ -2670,8 +2656,14 @@ public static class VSliceExporter
                 if (p.Delay.HasValue || p.Shakes.HasValue)
                 {
                     float delay = p.Delay ?? 0.05f;
-                    if ((p.TimeUnit ?? "seconds") == "beats") delay *= 60f / Math.Max(1f, bpm);
-                    dur = Math.Clamp(delay * Math.Max(1f, p.Shakes ?? 3f), 0.05f, 4f);
+                    // Like FMM (CameraState.StartShake): shakes - 1 jumps, two frames more than the delay apart, each
+                    // fading in about 0.25 s; and its bug with beats (multiplied by the tempo, not divided).
+                    if ((p.TimeUnit ?? "seconds") == "beats") delay *= bpm / 60f;
+                    double gap = Math.Max(0f, delay) + 2.0 / 60.0;
+                    int jumps = Math.Clamp((int)(p.Shakes ?? 3f) - 1, 0, 200);
+                    for (int j = 0; j < jumps; j++)
+                        chartEvents.Add(new ChartEv(tMs + j * gap * 1000.0, "FmmEvent", new { kind = "shake", intensity = Math.Round(strength, 4), dur = Math.Round(Math.Min(gap, 0.25), 3) }));
+                    break;
                 }
                 else
                 {
@@ -2913,7 +2905,7 @@ public static class VSliceExporter
     }
 
     private static float GetEffectiveCamScale(SceneCamera cam) =>
-        cam.Scale > 0f ? Math.Min(cam.Scale, 1.0f) : 1.0f;
+        cam.Scale <= 0f ? 1.0f : cam.UsesNestedPositionFormat ? cam.Scale : Math.Min(cam.Scale, 1.0f); // as EventProcessor.GetCameraScale
 
     private static string BuildFmmEventScript()
     {
@@ -4691,8 +4683,9 @@ class {{clsName}} extends Stage {
     private static (string Ease, string? EaseDir) SplitVSliceEase(string? fmmEase)
     {
         string raw = (fmmEase ?? "linear").Trim().ToLowerInvariant();
-        if (raw == "default") return ("expo", "Out");
-        if (raw == "slow") return ("sine", "Out");
+        // FMM has no quad / sine / expo / quart / quint: they move like "default" (FmmEase), closest to expoOut
+        if (raw is "default" or "quad" or "sine" or "expo" or "quart" or "quint") return ("expo", "Out");
+        if (raw == "slow") return ("linear", null); // fast, brakes half way, speeds up: FlxEase has nothing like it
         if (raw == "linear" || raw == "") return ("linear", null);
         string dir = "Out";
         if (raw.EndsWith("inout")) { dir = "InOut"; raw = raw[..^5]; }

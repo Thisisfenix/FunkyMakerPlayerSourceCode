@@ -34,10 +34,16 @@ public class CameraState
     public float BaseScale { get; set; } = 1f;
     
     // ── World bounds for camera clamping ─────────────────────────────────────
+    // Measured in FMM 1.12.9: the world is 2160x1920 in vertical levels too; only the view turns (1080x1920).
     private const float WORLD_WIDTH = 2160f;
     private const float WORLD_HEIGHT = 1920f;
     private const float VIEWPORT_WIDTH = 1920f;
     private const float VIEWPORT_HEIGHT = 1080f;
+
+    /// <summary>Vertical level: the view at scale 1 is 1080x1920 instead of 1920x1080.</summary>
+    public bool Vertical { get; set; }
+    public float ViewWidth => Vertical ? VIEWPORT_HEIGHT : VIEWPORT_WIDTH;
+    public float ViewHeight => Vertical ? VIEWPORT_WIDTH : VIEWPORT_HEIGHT;
 
     // ── Position transition state (X/Y only) ─────────────────────────────────
     private float _sx, _sy; // start position
@@ -77,24 +83,60 @@ public class CameraState
 
 
     // ── Camera shake ─────────────────────────────────────────────────────────
-    private float _shakeStrength;
-    private float _shakeDelay;
-    private float _shakeCount;
-    private float _shakeTimer;
+    private sealed class Shake { public float Strength, Interval, Wait; public int Kicks; }
+    private readonly List<Shake> _shakes = new();
     private static readonly Random _shakeRng = new();
+    private const float SHAKE_DECAY = 6.32f; // per second = ×0.9 per 60 fps frame
 
     /// <summary>Offset applied by shake — add to X/Y when building camera matrix.</summary>
     public float ShakeOffsetX { get; private set; }
     public float ShakeOffsetY { get; private set; }
 
+    /// <summary>
+    /// CameraShake like FMM (measured): the view jumps <paramref name="strength"/> world units in a random direction and
+    /// comes back ×0.9 per frame, <c>shakes - 1</c> times (so 1 does nothing), every <paramref name="delay"/> seconds + 2
+    /// frames of 60 fps. Shakes run side by side: the last jump counts, and the first to end stops the view.
+    /// </summary>
     public void StartShake(float strength, float delay, float shakes)
     {
-        _shakeStrength = strength;
-        _shakeDelay    = delay > 0f ? delay : 0.05f;
-        _shakeCount    = shakes > 0f ? shakes : 3f;
-        _shakeTimer    = 0f;
-        ShakeOffsetX   = 0f;
-        ShakeOffsetY   = 0f;
+        _shakes.Add(new Shake
+        {
+            Strength = strength,
+            Kicks    = (int)shakes - 1,
+            Interval = (MathF.Floor(Math.Max(0f, delay) * 60f + 0.01f) + 2f) / 60f,
+        });
+    }
+
+    public void StopShakes()
+    {
+        _shakes.Clear();
+        ShakeOffsetX = ShakeOffsetY = 0f;
+    }
+
+    private void UpdateShakes(float dt)
+    {
+        if (_shakes.Count == 0) return;
+        for (int i = _shakes.Count - 1; i >= 0; i--)
+        {
+            var s = _shakes[i];
+            s.Wait -= dt;
+            if (s.Wait > 0f) continue;
+            if (s.Kicks-- > 0)
+            {
+                float angle = (float)(_shakeRng.NextDouble() * Math.PI * 2);
+                ShakeOffsetX = MathF.Cos(angle) * s.Strength;
+                ShakeOffsetY = MathF.Sin(angle) * s.Strength;
+                s.Wait += s.Interval;
+            }
+            else
+            {
+                ShakeOffsetX = ShakeOffsetY = 0f;
+                _shakes.RemoveAt(i);
+            }
+        }
+        float decay = MathF.Exp(-SHAKE_DECAY * dt);
+        ShakeOffsetX *= decay;
+        ShakeOffsetY *= decay;
     }
 
     public void StartTransition(float tx, float ty, float ts,
@@ -147,22 +189,23 @@ public class CameraState
     /// </summary>
     private void ClampToWorldBounds()
     {
-        // Calculate visible area in world space based on scale
-        float visibleWidth = VIEWPORT_WIDTH * Scale;
-        float visibleHeight = VIEWPORT_HEIGHT * Scale;
-        
-        // Calculate safe bounds (camera can't get too close to edges)
-        float minX = visibleWidth / 2f;
-        float maxX = WORLD_WIDTH - visibleWidth / 2f;
-        float minY = visibleHeight / 2f;
-        float maxY = WORLD_HEIGHT - visibleHeight / 2f;
-        
-        // Clamp camera position AND targets to prevent transition "tilteo"
-        X = Math.Clamp(X, minX, maxX);
-        Y = Math.Clamp(Y, minY, maxY);
-        TargetX = Math.Clamp(TargetX, minX, maxX);
-        TargetY = Math.Clamp(TargetY, minY, maxY);
+        var p = LimitToWorld(X, Y, Scale, Vertical);
+        X = p.X;
+        Y = p.Y;
     }
+
+    /// <summary>
+    /// The world limits applied to a camera centre seen at <paramref name="scale"/>. With a view bigger than
+    /// the world (min &gt; max) the right / bottom limit wins, like FMM (Math.Clamp would throw).
+    /// </summary>
+    public static Vector2 LimitToWorld(float x, float y, float scale, bool vertical = false)
+    {
+        float halfW = (vertical ? VIEWPORT_HEIGHT : VIEWPORT_WIDTH) * scale / 2f;
+        float halfH = (vertical ? VIEWPORT_WIDTH : VIEWPORT_HEIGHT) * scale / 2f;
+        return new(LimitToRange(x, halfW, WORLD_WIDTH - halfW), LimitToRange(y, halfH, WORLD_HEIGHT - halfH));
+    }
+
+    private static float LimitToRange(float v, float min, float max) => Math.Min(Math.Max(v, min), max);
     
     /// <summary>
     /// Public method to clamp camera position (called after manual position changes).
@@ -172,79 +215,12 @@ public class CameraState
         ClampToWorldBounds();
     }
 
-    public void Update(float dt, float currentBeat = 0f)
+    /// <param name="followTarget">Camera set by events: once its movement ends it stays on its target, so a later
+    /// zoom next to a world limit moves the view along with the limit (and back), like FMM. False in auto mode.</param>
+    public void Update(float dt, float currentBeat = 0f, bool followTarget = false)
     {
-        // ── Camera shake ─────────────────────────────────────────────────────
-        if (_shakeCount > 0f)
-        {
-            _shakeTimer += dt;
-            if (_shakeTimer >= _shakeDelay)
-            {
-                _shakeTimer -= _shakeDelay;
-                _shakeCount -= 1f;
-                if (_shakeCount > 0f)
-                {
-                    float angle = (float)(_shakeRng.NextDouble() * Math.PI * 2);
-                    float decay = _shakeCount / Math.Max(1f, _shakeCount + 1f);
-                    ShakeOffsetX = MathF.Cos(angle) * _shakeStrength * decay;
-                    ShakeOffsetY = MathF.Sin(angle) * _shakeStrength * decay;
-                }
-                else
-                {
-                    ShakeOffsetX = 0f;
-                    ShakeOffsetY = 0f;
-                }
-            }
-        }
+        UpdateShakes(dt);
 
-        // ── Position transition (X/Y) ────────────────────────────────────────
-        if (PosTransTime > 0f)
-        {
-            // Calculate elapsed based on timing mode
-            float elapsed, duration;
-            if (UseBeatTimePos)
-            {
-                elapsed = currentBeat - StartBeatPos;
-                duration = DurationBeatsPos;
-            }
-            else
-            {
-                PosTransElapsed = Math.Min(PosTransElapsed + dt, PosTransTime);
-                elapsed = PosTransElapsed;
-                duration = PosTransTime;
-            }
-            
-            // Only snap when time expires - don't use nearTarget check
-            // because easing curves can slow down near the end causing premature termination
-            bool timeExpired = elapsed >= duration;
-            
-            if (timeExpired)
-            {
-                X = TargetX; 
-                Y = TargetY; 
-                PosTransTime = 0f; // Mark position transition as complete
-                UseBeatTimePos = false;
-            }
-            else
-            {
-                if (PosEasingType == "default")
-                {
-                    // Use exponential lerp for smooth "default" easing
-                    float lerpRate = duration > 0f ? 8.0f / duration : 60f;
-                    float alpha = 1f - MathF.Exp(-lerpRate * dt);
-                    X += (TargetX - X) * alpha;
-                    Y += (TargetY - Y) * alpha;
-                }
-                else
-                {
-                    // Use specified easing function
-                    float e = Ease(elapsed / duration, PosEasingType);
-                    X = MathHelper.Lerp(_sx, TargetX, e);
-                    Y = MathHelper.Lerp(_sy, TargetY, e);
-                }
-            }
-        }
-        
         // ── Scale transition (zoom) ──────────────────────────────────────────
         if (ScaleTransTime > 0f)
         {
@@ -275,66 +251,60 @@ public class CameraState
             }
             else
             {
-                if (ScaleEasingType == "default")
-                {
-                    float lerpRate = duration > 0f ? 8.0f / duration : 60f;
-                    float alpha = 1f - MathF.Exp(-lerpRate * dt);
-                    Scale += (TargetScale - Scale) * alpha;
-                }
-                else
-                {
-                    float e = Ease(elapsed / duration, ScaleEasingType);
-                    Scale = MathHelper.Lerp(_ss, TargetScale, e);
-                }
+                float e = FmmEase.Apply(ScaleEasingType, elapsed / duration);
+                // "elastic" and "back" go past the target: a strong zoom in must not reach 0 or a negative scale
+                Scale = Math.Max(MathHelper.Lerp(_ss, TargetScale, e), 0.01f);
             }
         }
         
+        // ── Position transition (X/Y) ────────────────────────────────────────
+        // The target is kept as the scene has it and limited every frame at the current scale, like FMM:
+        // a camera that zooms in on its way reaches the target it would have at the end.
+        Vector2 target = LimitToWorld(TargetX, TargetY, Scale, Vertical);
+        if (PosTransTime > 0f)
+        {
+            // Calculate elapsed based on timing mode
+            float elapsed, duration;
+            if (UseBeatTimePos)
+            {
+                elapsed = currentBeat - StartBeatPos;
+                duration = DurationBeatsPos;
+            }
+            else
+            {
+                PosTransElapsed = Math.Min(PosTransElapsed + dt, PosTransTime);
+                elapsed = PosTransElapsed;
+                duration = PosTransTime;
+            }
+            
+            // Only snap when time expires - don't use nearTarget check
+            // because easing curves can slow down near the end causing premature termination
+            bool timeExpired = elapsed >= duration;
+            
+            if (timeExpired)
+            {
+                X = target.X; 
+                Y = target.Y; 
+                PosTransTime = 0f; // Mark position transition as complete
+                UseBeatTimePos = false;
+            }
+            else
+            {
+                float e = FmmEase.Apply(PosEasingType, elapsed / duration);
+                // Both ends are limited at the scale of this frame (measured in FMM)
+                Vector2 start = LimitToWorld(_sx, _sy, Scale, Vertical);
+                X = MathHelper.Lerp(start.X, target.X, e);
+                Y = MathHelper.Lerp(start.Y, target.Y, e);
+            }
+        }
+        else if (followTarget)
+        {
+            X = target.X;
+            Y = target.Y;
+        }
+
         // ── Clamp camera to world bounds ─────────────────────────────────────
         ClampToWorldBounds();
-    }
-
-    private static float Ease(float t, string type) => type switch
-    {
-        "circ"  => EaseOutCirc(t),  // Standard ease-out: starts fast, decelerates smoothly
-        "quad"  => 1f - (1f - t) * (1f - t),  // ease-out: starts fast, decelerates smoothly
-        "cubic" => 1f - MathF.Pow(1f - t, 3f),  // ease-out: starts fast, decelerates smoothly
-        "sine"  => MathF.Sin(t * MathF.PI / 2f),  // ease-out
-        "expo"  => t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t),  // ease-out
-        "bounce"=> EaseBounce(t),  // ease-out
-        _       => t,  // linear
-    };
-
-    private static float EaseBounce(float t)
-    {
-        if (t < 1f / 2.75f) return 7.5625f * t * t;
-        if (t < 2f / 2.75f) { t -= 1.5f / 2.75f;   return 7.5625f * t * t + 0.75f; }
-        if (t < 2.5f / 2.75f) { t -= 2.25f / 2.75f; return 7.5625f * t * t + 0.9375f; }
-        t -= 2.625f / 2.75f; return 7.5625f * t * t + 0.984375f;
-    }
-    
-    private static float EaseInOutCirc(float t)
-    {
-        // Ease-in-out circular: smooth acceleration and deceleration
-        // First half: ease-in (slow start), second half: ease-out (slow end)
-        if (t < 0.5f)
-        {
-            // Ease-in: 0.5 * (1 - sqrt(1 - (2t)^2))
-            return 0.5f * (1f - MathF.Sqrt(1f - 4f * t * t));
-        }
-        else
-        {
-            // Ease-out: 0.5 * (sqrt(1 - (2t-2)^2) + 1)
-            float x = 2f * t - 2f;
-            return 0.5f * (MathF.Sqrt(1f - x * x) + 1f);
-        }
-    }
-    
-    private static float EaseOutCirc(float t)
-    {
-        // Standard ease-out circular (like easings.net and GameMaker)
-        // Starts fast, decelerates smoothly at the end
-        // Formula: sqrt(1 - (t - 1)^2)
-        return MathF.Sqrt(1f - MathF.Pow(t - 1f, 2f));
     }
 }
 
@@ -401,6 +371,8 @@ public class EventProcessor
         public Vector2  EndPos             { get; set; }
         public Vector2  StartScale         { get; set; }
         public Vector2  EndScale           { get; set; }
+        public Vector2  StartScroll        { get; set; }  // scrollFactor moves with the position, like FMM
+        public Vector2  EndScroll          { get; set; }
         public Func<float, float> Ease     { get; set; } = (t) => t;
         public int      NewTransformIndex  { get; set; }
         public bool     UseBeatTime        { get; set; }  // If true, use beat-based timing instead of seconds
@@ -456,7 +428,7 @@ public class EventProcessor
         // For nested format, use scale directly
         if (cam.UsesNestedPositionFormat)
         {
-            return Math.Min(scale, 1.0f);  // Clamp to max 1.0
+            return scale > 0f ? scale : 1f;  // above 1 is valid in FMM (sees past the world limits)
         }
         
         // For legacy format, use scale directly (inversion disabled)
@@ -505,7 +477,7 @@ public class EventProcessor
         {
             if (_duration <= 0f) { Value = _to; return; }
             float t = Math.Clamp((songTime - _start) / _duration, 0f, 1f);
-            Value = MathHelper.Lerp(_from, _to, _ease(t));
+            Value = Math.Clamp(MathHelper.Lerp(_from, _to, _ease(t)), 0f, 1f); // elastic / back go past the end
             if (t >= 1f) _duration = 0f;
         }
 
@@ -650,6 +622,7 @@ public class EventProcessor
         _level        = level;
         _objAnimators = objAnimators;
         _texCache     = texCache;
+        Camera.Vertical = !level.Scene.Landscape;
 
         int maxObjs = Math.Max(75, objAnimators.Length);
         _objOpacity    = new float[maxObjs];
@@ -668,6 +641,7 @@ public class EventProcessor
             if (i < objAnimators.Length && objAnimators[i] != null)
             {
                 objAnimators[i]!.Opacity = initialOpacity;
+                if (i < objs.Count) objAnimators[i]!.ScrollFactor = ScrollOf(objs[i], objs[i].CurrentTransformIndex);
             }
         }
 
@@ -810,7 +784,7 @@ public class EventProcessor
     {
         if (_hasCameraEvents)
         {
-            Camera.Update(dt, _currentBeat);
+            Camera.Update(dt, _currentBeat, followTarget: true);
         }
         else
         {
@@ -908,6 +882,7 @@ public class EventProcessor
                 {
                     _objAnimators[tween.ObjIndex]!.Position = tween.EndPos;
                     _objAnimators[tween.ObjIndex]!.Scale = tween.EndScale;
+                    _objAnimators[tween.ObjIndex]!.ScrollFactor = tween.EndScroll;
                 }
                 
                 // Remove tween (this will cause Game1 to start reading from GetPosition() again)
@@ -923,6 +898,7 @@ public class EventProcessor
                     var scale = Vector2.Lerp(tween.StartScale, tween.EndScale, t);
                     _objAnimators[tween.ObjIndex]!.Position = pos;
                     _objAnimators[tween.ObjIndex]!.Scale = scale;
+                    _objAnimators[tween.ObjIndex]!.ScrollFactor = Vector2.Lerp(tween.StartScroll, tween.EndScroll, t);
                     
                     // Mark this object as having an active tween
                     _objectsWithActiveTweens.Add(tween.ObjIndex);
@@ -995,11 +971,18 @@ public class EventProcessor
             // Use initial opacity from scene.json, default to 1.0 if not specified
             float initialOpacity = objs[i].Opacity ?? 1f;
             anim.Opacity  = initialOpacity;
+            // Where a movement replayed below starts from (fixed objects: the renderer converts their position)
+            if (!objs[i].Fixed && objs[i].Transform is { Count: > 0 })
+            {
+                anim.Position = new Vector2(objs[i].GetPosition().X, objs[i].GetPosition().Y);
+                anim.Scale = new Vector2(objs[i].GetScale().X, objs[i].GetScale().Y);
+            }
+            anim.ScrollFactor = ScrollOf(objs[i], objs[i].CurrentTransformIndex);
             // The scene colour, like at load (ObjectBlendColor changes only the animator)
             anim.TintColor = objs[i].Color is { } c ? new Color((byte)c.R, (byte)c.G, (byte)c.B) : Color.White;
             anim.IsCharacter = objs[i].StrumLine >= 0f; // ObjectChartChange may have changed it
             // Back to the animation the object starts the song with (it is fast-forwarded below)
-            anim.HoldUntil = -1f;
+            anim.ForgetEvents();
             anim.SetAnimation(Math.Clamp((int)(objs[i].Anim ?? 0f), 0, Math.Max(0, anim.AnimCount - 1)));
         }
 
@@ -1067,6 +1050,7 @@ public class EventProcessor
         SetSeekClock(targetTime, bpm);
         StepState(targetTime, Math.Max(0f, targetTime - stepped));
         ActiveFlashes.Clear();
+        Camera?.StopShakes();
 
         // Animations play on from where they would be at targetTime, not from frame 0: a cutscene
         // that ended before targetTime stays on its last frame instead of playing again.
@@ -1116,69 +1100,23 @@ public class EventProcessor
                         float oldStrumLine = objs[objIdx].StrumLine;
                         float newStrumLine = action.Props.StrumLine ?? -1f;
                         
-                        // CRITICAL FIX: When strumLine changes, force return to idle immediately
-                        // But ONLY for objects that are being replaced, not the one changing
-                        if (oldStrumLine != newStrumLine)
+                        // Like FMM, the object keeps the animation it is playing, and so do the others. Only the
+                        // old formats ("changetype", see FnmmConverter) put the characters of both strumlines
+                        // back on idle, the object itself even over an event animation: their levels place
+                        // changetype BEFORE changeanim in the same event for this reason (e.g. PARADIGM 83.744s:
+                        // changesprite wormalt keeps anim 6, then changetype back to player drops it to idle).
+                        if (action.Props.ResetPose == true && oldStrumLine != newStrumLine)
                         {
-                            // Reset all objects on the OLD strumLine (they're losing this strumLine)
-                            // EXCEPT the object that's changing
-                            if (oldStrumLine >= 0)
+                            for (int i = 0; i < objs.Count; i++)
                             {
-                                for (int i = 0; i < objs.Count; i++)
-                                {
-                                    if (i != objIdx && objs[i].StrumLine == oldStrumLine && _objAnimators[i] != null)
-                                    {
-                                        var anim = _objAnimators[i]!;
-                                        
-                                        // ONLY reset if NOT set by an event
-                                        if (!anim.IsSetByEvent)
-                                        {
-                                            anim.HoldUntil = -1f;
-                                            anim.SetSingTimer(0f);
-                                            // Force idle immediately - they lost their strumLine
-                                            anim.SetAnimation(SpriteAnimator.IdleAnim);
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            // Reset the object that's changing strumLine
-                            if (_objAnimators[objIdx] != null)
-                            {
-                                var anim = _objAnimators[objIdx]!;
-                                
-                                // Like FMM, the object whose type changes always restarts on idle,
-                                // even over an event animation (which is released). Legacy levels
-                                // put changetype BEFORE changeanim in the same event for this reason
-                                // (e.g. PARADIGM 83.744s: changesprite wormalt keeps anim 6, then
-                                // changetype back to player must drop it to idle).
-                                anim.HoldUntil = -1f;
-                                anim.SetSingTimer(0f);
-                                anim.SetAnimation(SpriteAnimator.IdleAnim, setByEvent: false);
-                            }
-                            
-                            // Reset all objects on the NEW strumLine (they're getting replaced)
-                            // EXCEPT the object that's changing
-                            if (newStrumLine >= 0)
-                            {
-                                for (int i = 0; i < objs.Count; i++)
-                                {
-                                    if (i != objIdx && objs[i].StrumLine == newStrumLine && _objAnimators[i] != null)
-                                    {
-                                        var anim = _objAnimators[i]!;
-                                        
-                                        // ONLY reset if NOT set by an event
-                                        if (!anim.IsSetByEvent)
-                                        {
-                                            anim.HoldUntil = -1f;
-                                            anim.SetSingTimer(0f);
-                                            anim.SetAnimation(SpriteAnimator.IdleAnim);
-                                        }
-                                    }
-                                }
+                                if (_objAnimators[i] is not { } anim) continue;
+                                bool shares = objs[i].StrumLine >= 0f &&
+                                              (objs[i].StrumLine == oldStrumLine || objs[i].StrumLine == newStrumLine);
+                                if (i == objIdx || (shares && !anim.IsSetByEvent))
+                                    anim.SetAnimation(SpriteAnimator.IdleAnim);
                             }
                         }
-                        
+
                         // Now change the strumLine
                         objs[objIdx].StrumLine = newStrumLine;
                         
@@ -1197,16 +1135,8 @@ public class EventProcessor
                     {
                         int anim = (int)(action.Props.Anim ?? 0);
                         
-                        // When setting to idle (anim 0), don't mark as event-controlled
-                        // This allows notes to override idle animations normally
-                        bool setByEvent = (anim != 0);
-                        
-                        if (!Quiet) Console.WriteLine($"[ObjectAnimationSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx].Spr}) → anim={anim} (setByEvent={setByEvent})");
-                        
-                        // Pass setByEvent based on whether it's an idle animation. Notes of this
-                        // moment leave it alone, later notes interrupt it (BlocksNoteAt).
-                        _objAnimators[objIdx]?.SetAnimation(anim, setByEvent: setByEvent,
-                            eventTime: _actionPackNoteTime ?? eventTime);
+                        if (!Quiet) Console.WriteLine($"[ObjectAnimationSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx].Spr}) → anim={anim}");
+                        _objAnimators[objIdx]?.SetEventAnimation(anim, _currentSongTime);
                         if (_seekAnimStart != null && objIdx < _seekAnimStart.Length) _seekAnimStart[objIdx] = _currentSongTime;
                     }
                     break;
@@ -1314,6 +1244,7 @@ public class EventProcessor
                                 var newScale = obj.GetScale();
                                 animator.Position = new Vector2(newPos.X, newPos.Y);
                                 animator.Scale = new Vector2(newScale.X, newScale.Y);
+                                animator.ScrollFactor = ScrollOf(obj, posIdx);
                             }
                             // Cancel any active tween for this object
                             CancelObjectTween(objIdx);
@@ -1369,7 +1300,9 @@ public class EventProcessor
                                     EndPos       = targetPos,
                                     StartScale   = startScale,
                                     EndScale     = targetScale,
-                                    Ease         = GetEaseFunction(easeName),
+                                    StartScroll  = _objAnimators[objIdx]!.ScrollFactor,
+                                    EndScroll    = ScrollOf(obj, posIdx),
+                                    Ease         = FmmEase.Get(easeName),
                                     NewTransformIndex = posIdx,
                                     // Use beat-time for non-Fixed objects when duration is in beats
                                     UseBeatTime   = !obj.Fixed && !isSeconds,
@@ -1454,6 +1387,7 @@ public class EventProcessor
                                 
                                 // Use scale directly from Transform - it's already in the correct coordinate system
                                 _objAnimators[objIdx]!.Scale = transformScale;
+                                _objAnimators[objIdx]!.ScrollFactor = ScrollOf(obj, posIdx);
                             }
                             
                             if (!Quiet) Console.WriteLine($"[ObjectPositionSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → pos=({targetPos.X:F3},{targetPos.Y:F3}) posIdx={posIdx} visible={wasVisible} (instant)");
@@ -1546,7 +1480,9 @@ public class EventProcessor
                                 EndPos       = targetPos,
                                 StartScale   = startScale,
                                 EndScale     = endScale,
-                                Ease         = GetEaseFunction(easeName),
+                                StartScroll  = _objAnimators[objIdx]!.ScrollFactor,
+                                EndScroll    = ScrollOf(obj, posIdx),
+                                Ease         = FmmEase.Get(easeName),
                                 NewTransformIndex = posIdx,
                                 UseBeatTime   = !obj.Fixed && !isSeconds,
                                 StartBeat     = _currentBeat,
@@ -1838,7 +1774,7 @@ public class EventProcessor
                     // Execute an action_pack by index (0-based) from the timeline
                     int packIdx = (int)(action.Props.ActionPack ?? -1f);
                     if (!Quiet) Console.WriteLine($"[RunActionPack] Executing ActionPack {packIdx} at time {_currentSongTime:F2}s");
-                    FireActionPack(packIdx, _actionPackNoteTime); // nested in a note's pack: keep its time
+                    FireActionPack(packIdx);
                     break;
                 }
 
@@ -1867,9 +1803,10 @@ public class EventProcessor
                     float strength = action.Props.Strength ?? 10f;
                     float delay    = action.Props.Delay    ?? 0.05f;
                     float shakes   = action.Props.Shakes   ?? 3f;
-                    // Convert delay from beats if needed
-                    if (action.Props.TimeUnit == "beats" && delay > 0f)
-                        delay = delay / _level.Data!.EffectiveBpm * 60f;
+                    // FMM bug, kept: a delay in beats is multiplied by the tempo instead of divided
+                    // (half a beat at 180 bpm waits 1.5 s, not 0.17 s)
+                    if (action.Props.TimeUnit == "beats")
+                        delay = delay * _level.Data!.EffectiveBpm / 60f;
                     Camera?.StartShake(strength, delay, shakes);
                     break;
                 }
@@ -1883,7 +1820,7 @@ public class EventProcessor
                         float dur = p.TransitionTime ?? 0f;
                         if ((p.TransitionTimeUnit ?? "seconds") != "seconds" && _level.Data != null)
                             dur = BeatsToSeconds(dur, _level.Data.EffectiveBpm);
-                        var ease = GetEaseFunction(p.EasingType ?? "linear");
+                        var ease = FmmEase.Get(p.EasingType ?? "linear");
                         if (p.PlayerArrows is bool pa) PlayerArrows.Set(pa, eventTime, dur, ease);
                         if (p.EnemyArrows  is bool ea) EnemyArrows.Set(ea, eventTime, dur, ease);
                         if (p.HealthBar    is bool hb) HealthBar.Set(hb, eventTime, dur, ease);
@@ -1907,20 +1844,7 @@ public class EventProcessor
     /// Execute an action_pack by index (1-based, matching note properties).
     /// Called from NoteRenderer callbacks when onPressEvent/onMissEvent fires.
     /// </summary>
-    public void FireActionPack(int packIndex, float? noteTime = null)
-    {
-        _actionPackNoteTime = noteTime;
-        try { FireActionPackCore(packIndex); }
-        finally { _actionPackNoteTime = null; }
-    }
-
-    /// <summary>
-    /// Chart time of the note whose action pack is firing (null for timeline events / RunActionPack):
-    /// animations set by the pack are protected from that note's moment only (SpriteAnimator.BlocksNoteAt).
-    /// </summary>
-    private float? _actionPackNoteTime;
-
-    private void FireActionPackCore(int packIndex)
+    public void FireActionPack(int packIndex)
     {
         var packs = _level.Events.ActionPacks;
         if (!Quiet) Console.WriteLine($"[FireActionPack] Requested pack {packIndex} (0-based), total packs available: {packs.Count}");
@@ -1988,14 +1912,6 @@ public class EventProcessor
 
             var scale = oldAnim?.Scale ?? new Vector2(objScale.X, objScale.Y);
 
-            // Preserve event control state and animation info: levels do "alts" by
-            // swapping sprites mid-song (e.g. HEART mark ↔ markalt), so the current
-            // pose/hold must carry over to the new sprite.
-            bool wasSetByEvent = oldAnim?.IsSetByEvent ?? false;
-            float eventLockTime = oldAnim?.EventTime ?? -1f;
-            int currentAnim = oldAnim?.CurrentAnimIndex ?? 0;
-            float holdUntil = oldAnim?.HoldUntil ?? -1f;
-
             var newAnimator = new SpriteAnimator(
                 newSpr, sprData.Def, textures, pos, scale)
             {
@@ -2010,18 +1926,15 @@ public class EventProcessor
                 FixedPixelScale = oldAnim?.FixedPixelScale ?? 0f,
                 RenderWidth     = renderW,
                 RenderHeight    = renderH,
+                ScrollFactor    = oldAnim?.ScrollFactor ?? (objIdx < objs.Count ? ScrollOf(objs[objIdx]!, objs[objIdx]!.CurrentTransformIndex) : Vector2.One),
+                ParallaxOffset  = oldAnim?.ParallaxOffset ?? Vector2.Zero,
             };
             _objAnimators[objIdx] = newAnimator;
 
-            // Restore animation state on the new sprite
-            if (newAnimator.AnimCount > 0)
-            {
-                int safeAnim = Math.Clamp(currentAnim, 0, newAnimator.AnimCount - 1);
-                newAnimator.SetAnimation(safeAnim, setByEvent: wasSetByEvent, eventTime: eventLockTime);
-                newAnimator.HoldUntil = holdUntil;
-
-                if (!Quiet) Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → preserved anim={safeAnim} IsSetByEvent={wasSetByEvent} IsFixed={isFixed}");
-            }
+            // Levels do "alts" by swapping sprites mid-song (e.g. HEART mark ↔ markalt): the animation
+            // carries over, from its first cell
+            if (oldAnim != null) newAnimator.ContinueFrom(oldAnim);
+            if (!Quiet) Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({newSpr}) → anim={newAnimator.CurrentAnimIndex} IsFixed={isFixed}");
         }
     }
 
@@ -2038,6 +1951,14 @@ public class EventProcessor
         return beats / bpm * 60f;
     }
 
+    /// <summary>scrollFactor of one of the object's transforms (1,1 when it has none).</summary>
+    private static Vector2 ScrollOf(SceneObject obj, int transformIndex)
+    {
+        if (obj.Transform == null || transformIndex < 0 || transformIndex >= obj.Transform.Count) return Vector2.One;
+        var sf = obj.Transform[transformIndex].ScrollFactor;
+        return sf == null ? Vector2.One : new Vector2(sf.X, sf.Y);
+    }
+
     /// <summary>Cancels any active transform tween for the specified object.</summary>
     private void CancelObjectTween(int objIdx)
     {
@@ -2050,60 +1971,6 @@ public class EventProcessor
         }
     }
     
-    /// <summary>Gets the easing function by name.</summary>
-    private static Func<float, float> GetEaseFunction(string name) => name.ToLower() switch
-    {
-        "linear"   => (t) => t,
-        "quad"     => (t) => 1f - (1f - t) * (1f - t),  // ease-out: starts fast, decelerates smoothly
-        "cubic"    => (t) => 1f - MathF.Pow(1f - t, 3f),  // ease-out: starts fast, decelerates smoothly
-        "sine"     => (t) => MathF.Sin(t * MathF.PI / 2f),
-        "expo"     => (t) => t >= 1f ? 1f : 1f - MathF.Pow(2f, -10f * t),
-        "circ"     => EaseOutCirc,  // Standard ease-out: starts fast, decelerates smoothly
-        "bounce"   => EaseBounce,
-        "elastic"  => EaseElastic,
-        _          => (t) => t,  // default to linear
-    };
-    
-    private static float EaseBounce(float t)
-    {
-        if (t < 1f / 2.75f) return 7.5625f * t * t;
-        if (t < 2f / 2.75f) { t -= 1.5f / 2.75f;   return 7.5625f * t * t + 0.75f; }
-        if (t < 2.5f / 2.75f) { t -= 2.25f / 2.75f; return 7.5625f * t * t + 0.9375f; }
-        t -= 2.625f / 2.75f; return 7.5625f * t * t + 0.984375f;
-    }
-    
-    private static float EaseElastic(float t)
-    {
-        if (t <= 0f) return 0f;
-        if (t >= 1f) return 1f;
-        return MathF.Pow(2f, -10f * t) * MathF.Sin((t - 0.075f) * (2f * MathF.PI) / 0.3f) + 1f;
-    }
-    
-    private static float EaseInOutCirc(float t)
-    {
-        // Ease-in-out circular: smooth acceleration and deceleration
-        // First half: ease-in (slow start), second half: ease-out (slow end)
-        if (t < 0.5f)
-        {
-            // Ease-in: 0.5 * (1 - sqrt(1 - (2t)^2))
-            return 0.5f * (1f - MathF.Sqrt(1f - 4f * t * t));
-        }
-        else
-        {
-            // Ease-out: 0.5 * (sqrt(1 - (2t-2)^2) + 1)
-            float x = 2f * t - 2f;
-            return 0.5f * (MathF.Sqrt(1f - x * x) + 1f);
-        }
-    }
-    
-    private static float EaseOutCirc(float t)
-    {
-        // Standard ease-out circular (like easings.net and GameMaker)
-        // Starts fast, decelerates smoothly at the end
-        // Formula: sqrt(1 - (t - 1)^2)
-        return MathF.Sqrt(1f - MathF.Pow(t - 1f, 2f));
-    }
-
     /// <summary>
     /// Write unknown event types to a log file next to the exe.
     /// Call this when the song ends.

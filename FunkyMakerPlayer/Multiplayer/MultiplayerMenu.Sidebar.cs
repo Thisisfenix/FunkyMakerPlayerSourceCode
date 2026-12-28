@@ -9,7 +9,7 @@ namespace FunkyMakerPlayer.Multiplayer
 {
     /// <summary>
     /// The top bar every online screen shares (fork, 2026-12-23) and the sidebar its ≡ button opens.
-    /// Top bar: BACK on the left (the hub has your name chip there instead), the screen's title in
+    /// Top bar: BACK on the left (the hub has a red EXIT and your name chip there), the screen's title in
     /// the middle, ≡ on the right, always the same size in the same place. Sidebar (slides in from the
     /// right): you (picture, name, status), MY PROFILE or LOG IN, ONLINE SETTINGS, GAME SETTINGS,
     /// LEAVE ROOM while in a room, EXIT ONLINE, and the connection (ping) at the bottom.

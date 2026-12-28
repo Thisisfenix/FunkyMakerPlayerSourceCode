@@ -25,13 +25,16 @@ public class NoteRenderer
     // Sick:  ±45ms   → 120 pts
     // Good:  ±90ms   →  69 pts
     // Bad:   ±135ms  →  34 pts
-    // Shit:  ±166ms  →  17 pts  (also the miss threshold)
+    // Shit:  ±150ms  →  17 pts  (also the miss threshold)
     // Miss:          → -20 pts
-    public const float HIT_WINDOW  = 0.166f;   // outermost window — beyond this = miss
+    /// <summary>How early / late a note can be pressed; later it is a miss (measured in FMM 1.12.9).</summary>
+    public const float HIT_WINDOW  = 0.150f;
+    /// <summary>The window until 2026-12-28: replays recorded with it keep it, and the old rule for short holds.</summary>
+    private const float LEGACY_HIT_WINDOW = 0.166f;
     public const float W_SICK  = 0.045f;
     public const float W_GOOD  = 0.090f;
     public const float W_BAD   = 0.135f;
-    // W_SHIT = HIT_WINDOW (0.166f)
+    // W_SHIT = HIT_WINDOW
 
     public const int SCORE_SICK = 120;
     public const int SCORE_GOOD = 69;
@@ -321,7 +324,7 @@ public class NoteRenderer
         // Seeking back (fork): give back the score / combo / judgements of the notes that come
         // back into play, so a rewind can't be used to collect the same points twice.
         RecordStatHistory();
-        if (targetTime < _statTime) RollBackStatsTo(targetTime - HIT_WINDOW);
+        if (targetTime < _statTime) RollBackStatsTo(targetTime - EffHitWindow);
         _statTime = targetTime;
 
         for (int lane = 0; lane < LANE_COUNT; lane++)
@@ -331,7 +334,7 @@ public class NoteRenderer
             foreach (var n in _notesBackup[lane])
                 _notes[lane].Add(n);
             // Remove notes whose window has fully passed at targetTime
-            _notes[lane].RemoveAll(n => n.Start + n.Duration < targetTime - HIT_WINDOW);
+            _notes[lane].RemoveAll(n => n.Start + n.Duration < targetTime - EffHitWindow);
         }
         // Clear any active hold state
         for (int i = 0; i < LANE_COUNT; i++)
@@ -467,7 +470,7 @@ public class NoteRenderer
             foreach (var n in _notes[lane])
             {
                 if (n.Start > songTime + lookAhead) continue;
-                if (n.Start + n.Duration >= songTime - HIT_WINDOW) return true;
+                if (n.Start + n.Duration >= songTime - EffHitWindow) return true;
             }
         }
         return false;
@@ -669,6 +672,8 @@ public class NoteRenderer
     }
 
     public Action<int, float>? OnNoteHit;
+    /// <summary>A hold was let go too early (before the miss, if it counts as one). Args: lane.</summary>
+    public Action<int>?        OnHoldDropped;
     public Action?             OnNoteMiss;
     /// <summary>Lane of the miss being reported, valid while OnNoteMiss runs.</summary>
     public int                 LastMissLane { get; private set; } = -1;
@@ -952,10 +957,14 @@ public class NoteRenderer
     public float? InputBufferOverride;
     public bool?  GhostTappingOverride;
     public float? SafeFramesOverride;
+    public float? HitWindowOverride;
 
     private float EffInputBuffer  => InputBufferOverride  ?? InputBuffer;
     private bool  EffGhostTapping => GhostTappingOverride ?? GhostTapping;
     private float EffSafeFrames   => SafeFramesOverride   ?? SafeFramesTime;
+    private float EffHitWindow   => HitWindowOverride   ?? HIT_WINDOW;
+    /// <summary>Until 2026-12-28 a hold let go before a quarter of it was a miss; FMM has no such thing.</summary>
+    private bool  ShortHoldMisses => EffHitWindow > HIT_WINDOW + 0.001f;
 
     /// <summary>"No previous frame" marker in <see cref="Replay.ReplayFrame.P"/> (JSON can't hold -Infinity).</summary>
     public const float NoPreviousFrame = -100000f;
@@ -970,16 +979,80 @@ public class NoteRenderer
     public float SongStartTime => _songStartTime;
 
     /// <summary>Plays this strumline from recorded frames with the recorded player's settings.</summary>
-    public void StartReplay(IReadOnlyList<Replay.ReplayFrame> frames, float inputBuffer, bool ghostTapping, float safeFrames, float songStartTime)
+    public void StartReplay(IReadOnlyList<Replay.ReplayFrame> frames, float inputBuffer, bool ghostTapping, float safeFrames, float songStartTime, float hitWindow)
     {
+        HitWindowOverride = hitWindow > 0f ? hitWindow : LEGACY_HIT_WINDOW;
         ReplayInput = frames;
         InputBufferOverride = inputBuffer;
         GhostTappingOverride = ghostTapping;
         SafeFramesOverride = safeFrames;
         _songStartTime = songStartTime;
+        _replaySongStart = songStartTime;
         _replayCursor = 0;
         _replayHeld = 0;
         _replayTickTime = NoPreviousFrame;
+    }
+
+    private float _replaySongStart = -1f;
+
+    /// <summary>Song time of the input being judged (the frame's time while a hit / miss callback runs).</summary>
+    public float JudgeTime { get; private set; }
+
+    /// <summary>Song time the replay has been played up to (<see cref="NoPreviousFrame"/> before the start).</summary>
+    public float ReplayTime => _replayTickTime;
+
+    /// <summary>
+    /// Replay seeking (fork): puts a replayed strumline back to the start of the song, every note
+    /// back and no stats, ready for <see cref="SimulateReplayTo"/>.
+    /// </summary>
+    public void RewindReplay()
+    {
+        for (int lane = 0; lane < LANE_COUNT; lane++)
+        {
+            _notes[lane].Clear();
+            _notes[lane].AddRange(_notesBackup[lane]);
+            _holdEndTime[lane] = -1f;
+            _holdNoteStart[lane] = -1f;
+            _holdHitDist[lane] = -1f;
+            _holdStart[lane] = -1f;
+            _holdDuration[lane] = -1f;
+            _holdReleaseTime[lane] = -1f;
+            _keyHeld[lane] = false;
+        }
+        _vslice?.ResetHoldCovers();
+        _scoreExact = 0;
+        Misses = Combo = MaxCombo = 0;
+        Sicks = Goods = Bads = Shits = 0;
+        HitErrors.Clear();
+        _statHistory.Clear();
+        _statTime = float.MinValue;
+        _replayCursor = 0;
+        _replayHeld = 0;
+        _replayTickTime = NoPreviousFrame;
+        _songStartTime = _replaySongStart;
+    }
+
+    /// <summary>
+    /// Replay seeking (fork): plays the recording on from where it is up to <paramref name="target"/>
+    /// at once, in steps of a 60 fps frame (the same updates as watching it, without drawing).
+    /// </summary>
+    public void SimulateReplayTo(float target)
+    {
+        if (ReplayInput == null) return;
+        const float step = 1f / 60f;
+        float t = _replayTickTime > NoPreviousFrame ? _replayTickTime : Math.Min(0f, target) - step;
+        while (t + step < target)
+        {
+            t += step;
+            RecordStatHistory();
+            _statTime = t;
+            UpdateReplay(t);
+        }
+        RecordStatHistory();
+        _statTime = target;
+        UpdateReplay(target);
+        if (Combo > MaxCombo) MaxCombo = Combo;
+        _lastUpdateSongTime = target;
     }
 
     /// <summary>
@@ -1016,6 +1089,18 @@ public class NoteRenderer
         _replayTickTime = t;
     }
 
+    private readonly float[] _holdTickTime = new float[LANE_COUNT];
+
+    /// <summary>A hold being held gives health all along (FMM): seconds held since the last call.</summary>
+    public Action<float>? OnHoldHeld;
+
+    private void TickHold(int lane, float songTime, bool held)
+    {
+        float now = Math.Min(songTime, _holdEndTime[lane]);
+        if (held && now > _holdTickTime[lane]) OnHoldHeld?.Invoke(now - _holdTickTime[lane]);
+        _holdTickTime[lane] = now;
+    }
+
     private void UpdateBotplay(float songTime)
     {
         _anyLaneActive = false;
@@ -1032,10 +1117,13 @@ public class NoteRenderer
                 bool isDodge = _isPlayer && NoteSkins.ShouldAvoid(_level.Events, note.Props);
                 if (isDodge)
                 {
-                    if (songTime - note.Start > HIT_WINDOW)
+                    if (songTime - note.Start > EffHitWindow)
                         _notes[lane].RemoveAt(i);
                     continue;
                 }
+
+                // Like FMM, a note inside a hold of its own lane waits for the hold to end
+                if (_holdEndTime[lane] > 0f) continue;
 
                 // Normal/heal: press it
                 _notes[lane].RemoveAt(i);
@@ -1053,6 +1141,7 @@ public class NoteRenderer
                     OnNotePressEvent?.Invoke((int)note.Props.OnPressEvent);
                 if (note.Duration > 0)
                 {
+                    _holdTickTime[lane] = songTime;
                     if (note.Start + note.Duration >= _holdEndTime[lane]) _holdNoteStart[lane] = note.Start;
                     _holdEndTime[lane] = Math.Max(_holdEndTime[lane], note.Start + note.Duration);
                     _vslice?.OnHoldStart(lane);
@@ -1066,6 +1155,7 @@ public class NoteRenderer
 
             if (_holdEndTime[lane] > 0f)
             {
+                TickHold(lane, songTime, held: true);
                 if (songTime < _holdEndTime[lane])
                 { _glowTimer[lane] = 0.12f; SetRecState(lane, 2); _anyLaneActive = true; }
                 else
@@ -1078,6 +1168,10 @@ public class NoteRenderer
         }
     }
 
+    /// <summary>Dev harness (FMP_KEYS): the player's presses, by song time, instead of the keyboard.</summary>
+    internal static List<(int Lane, float From, float To)>? DevKeys;
+    private int _devPrevHeld;
+
     private void UpdatePlayer(float songTime, KeyboardState kb, KeyboardState prevKb)
     {
         // Check both keyboard and touch controls (Android)
@@ -1087,6 +1181,15 @@ public class NoteRenderer
             if (IsLaneDown(kb, lane)) heldMask |= 1 << lane;
             if (WasLaneDown(prevKb, lane)) prevMask |= 1 << lane;
             if (IsLaneJustPressed(kb, prevKb, lane)) pressedMask |= 1 << lane;
+        }
+        if (DevKeys != null)
+        {
+            heldMask = 0;
+            foreach (var (lane, from, to) in DevKeys)
+                if (songTime >= from && songTime < to) heldMask |= 1 << lane;
+            prevMask = _devPrevHeld;
+            pressedMask = heldMask & ~prevMask;
+            _devPrevHeld = heldMask;
         }
 
         // Replays (fork): record every frame whose input differs from "nothing changed".
@@ -1106,6 +1209,7 @@ public class NoteRenderer
     /// </summary>
     private void ProcessInput(float songTime, int heldMask, int prevMask, int pressedMask)
     {
+        JudgeTime = songTime;
         for (int lane = 0; lane < LANE_COUNT; lane++)
         {
             bool held = (heldMask & (1 << lane)) != 0;
@@ -1133,6 +1237,7 @@ public class NoteRenderer
                 bool holdNaturallyEnded = songTime >= holdEnd || (!held && songTime >= holdEnd - HOLD_END_LENIENCY);
                 bool inReleaseGrace     = !held && !holdNaturallyEnded && (songTime - _holdReleaseTime[lane] < HOLD_RELEASE_GRACE);
                 bool releasedEarly      = !held && !holdNaturallyEnded && !inReleaseGrace;
+                TickHold(lane, songTime, held);
 
                 if (held || holdNaturallyEnded || inReleaseGrace)
                 {
@@ -1160,12 +1265,13 @@ public class NoteRenderer
                 }
                 else if (releasedEarly)
                 {
+                    OnHoldDropped?.Invoke(lane);
                     // Released before the end (measure progress at the actual release time, not after grace)
                     float releaseRef = _holdReleaseTime[lane] >= 0f ? _holdReleaseTime[lane] : songTime;
                     float elapsed    = Math.Max(0f, releaseRef - _holdStart[lane]);
                     float progress   = duration > 0f ? Math.Clamp(elapsed / duration, 0f, 1f) : 1f;
 
-                    if (progress < HOLD_MIN_COMPLETION)
+                    if (ShortHoldMisses && progress < HOLD_MIN_COMPLETION)
                     {
                         // Barely held — counts as a miss
                         Shits++;  // Count failed hold as Shit
@@ -1225,7 +1331,7 @@ public class NoteRenderer
                 float timeDiff = note.Start - songTime;
                 
                 // Check if note is within hit window OR within input buffer (early hit)
-                bool inWindow = dist <= HIT_WINDOW || (timeDiff > 0 && timeDiff <= EffInputBuffer);
+                bool inWindow = dist <= EffHitWindow || (timeDiff > 0 && timeDiff <= EffInputBuffer);
                 
                 if (inWindow && dist < bestDist)
                 { best = note; bestDist = dist; }
@@ -1274,6 +1380,7 @@ public class NoteRenderer
                     _holdNoteStart[lane]   = best.Start;
                     _holdHitDist[lane]     = bestDist;
                     _holdStart[lane]       = songTime;
+                    _holdTickTime[lane]    = songTime;
                     _holdDuration[lane]    = best.Duration;
                     _holdReleaseTime[lane] = -1f;
                     _vslice?.OnHoldStart(lane);
@@ -1307,7 +1414,7 @@ public class NoteRenderer
             for (int i = _notes[lane].Count - 1; i >= 0; i--)
             {
                 var note = _notes[lane][i];
-                if (songTime - note.Start <= HIT_WINDOW) continue;
+                if (songTime - note.Start <= EffHitWindow) continue;
 
                 _notes[lane].RemoveAt(i);
                 
@@ -1471,8 +1578,8 @@ public class NoteRenderer
                     // (they're already a miss). Notes within the window stay visible
                     // so the player can still hit them.
                     float pastReceptor = songTime - note.Start;
-                    if (!Downscroll && noteY < strumY && pastReceptor > HIT_WINDOW) continue;
-                    if (Downscroll  && noteY > strumY && pastReceptor > HIT_WINDOW) continue;
+                    if (!Downscroll && noteY < strumY && pastReceptor > EffHitWindow) continue;
+                    if (Downscroll  && noteY > strumY && pastReceptor > EffHitWindow) continue;
                 }
 
                 // Notes only appear within NoteFadeDistance of the receptor, fading in (stage strumlines)

@@ -12,20 +12,47 @@ namespace FunkyMakerPlayer.Multiplayer
     /// Leaderboard → RECENT MATCHES. Each card shows the mode, the real result (winner / winning team /
     /// draw) and every participant by place with their score; ENTER or a click opens the full standings
     /// (score, accuracy, combo, misses, ELO change). Old 1v1 duels (no participant list) still show as duels.
+    /// A match with a replay saved on this device gets WATCH REPLAY in its standings.
     /// </summary>
     public partial class MultiplayerMenu
     {
         /// <summary>Match whose standings are open on top of the leaderboard (null = none).</summary>
         private MatchHistoryEntry? _matchDetail;
+        /// <summary>Replay of the open match saved on this device (null = none).</summary>
+        private Replay.ReplayFile? _matchDetailReplay;
+        private Rectangle _watchReplayRect;
+
+        /// <summary>WATCH REPLAY was chosen in a match's standings: Game1 plays it (then clears this).</summary>
+        public Replay.ReplayFile? WatchReplayRequest { get; private set; }
+        public void ConsumeWatchReplayRequest() => WatchReplayRequest = null;
+
+        /// <summary>The replay chosen here can't be played (level missing...).</summary>
+        public void ShowReplayError(string message) => ShowError(message);
+
+        /// <summary>Back from a replay started here: the standings it came from are still open.</summary>
+        public void ReturnFromReplay()
+        {
+            ResetInputCooldown();
+            Console.WriteLine("[MultiplayerMenu] Back from the replay");
+        }
 
         /// <summary>Handles the RECENT MATCHES detail popup. Returns true when it consumed the input.</summary>
         private bool UpdateMatchDetail(KeyboardState kb, MouseState mouse)
         {
             if (_matchDetail != null)
             {
-                if (IsKeyPressed(kb, Keys.Escape) || IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space) || IsLeftClickReleased(mouse))
+                bool watch = _matchDetailReplay != null &&
+                             (IsKeyPressed(kb, Keys.Enter) || IsRectClicked(mouse, _watchReplayRect));
+                if (watch)
+                {
+                    WatchReplayRequest = _matchDetailReplay;
+                    FunkyMakerPlayer.UI.UiSfx.Play(FunkyMakerPlayer.UI.UiSound.Confirm);
+                    _inputCooldown = INPUT_COOLDOWN_TIME;
+                }
+                else if (IsKeyPressed(kb, Keys.Escape) || IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Space) || IsLeftClickReleased(mouse))
                 {
                     _matchDetail = null;
+                    _matchDetailReplay = null;
                     _inputCooldown = INPUT_COOLDOWN_TIME;
                 }
                 return true;
@@ -45,6 +72,7 @@ namespace FunkyMakerPlayer.Multiplayer
             if (open < 0 || open >= matches.Count) return false;
             _leaderboardSelection = open;
             _matchDetail = matches[open];
+            _matchDetailReplay = Replay.ReplayStore.FindByMatch(_matchDetail.MatchId);
             _inputCooldown = INPUT_COOLDOWN_TIME;
             return true;
         }
@@ -274,7 +302,8 @@ namespace FunkyMakerPlayer.Multiplayer
             int w = Math.Min(Px(900, uiScale), sw - 32);
             int rowH = Px(36, uiScale, 26);
             int headerH = Px(96, uiScale, 72);
-            int h = Math.Min(sh - 40, headerH + Px(24, uiScale) + ps.Count * (rowH + 4) + Px(50, uiScale));
+            bool canWatch = _matchDetailReplay != null;
+            int h = Math.Min(sh - 40, headerH + Px(24, uiScale) + ps.Count * (rowH + 4) + Px(canWatch ? 74 : 50, uiScale));
             int x = (sw - w) / 2, y = (sh - h) / 2;
             DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, accent, 2, accent);
             int pad = Px(18, uiScale, 10);
@@ -299,7 +328,7 @@ namespace FunkyMakerPlayer.Multiplayer
                 result.EndsWith("DRAW") ? ACCENT_WARNING : accent, resF);
 
             // Table
-            var r = new Rectangle(x + pad, y + headerH, w - pad * 2, h - headerH - pad - Px(30, uiScale));
+            var r = new Rectangle(x + pad, y + headerH, w - pad * 2, h - headerH - pad - Px(canWatch ? 54 : 30, uiScale));
             int f = FontPx(14, uiScale, 11, 20);
             int hf = FontPx(11, uiScale, 9, 15);
             var heads = new List<(string Head, float Col)> { ("#", 0f), ("PLAYER", 0.06f) };
@@ -356,7 +385,17 @@ namespace FunkyMakerPlayer.Multiplayer
             if (shown < ps.Count)
                 DrawText(sb, font, $"+{ps.Count - shown} more", new Vector2(r.X, ry), TEXT_DISABLED * _fadeAlpha, hf);
 
-            DrawCenteredTextInPanel(sb, font, FunkyMakerPlayer.UI.PointerInput.IsTouch ? "Tap anywhere to close" : "ENTER / ESC / click: close", x, y + h - pad - Px(16, uiScale), w, TEXT_DISABLED, FontPx(12, uiScale, 10, 16));
+            if (canWatch)
+            {
+                int bw = Px(220, uiScale, 160), bh = Px(40, uiScale, 32);
+                _watchReplayRect = new Rectangle(x + (w - bw) / 2, y + h - pad - bh, bw, bh);
+                DrawConfirmButton(sb, font, pixel, uiScale, _watchReplayRect, "WATCH REPLAY", true, ACCENT_SUCCESS);
+            }
+            else
+            {
+                _watchReplayRect = Rectangle.Empty;
+                DrawCenteredTextInPanel(sb, font, FunkyMakerPlayer.UI.PointerInput.IsTouch ? "Tap anywhere to close" : "ENTER / ESC / click: close", x, y + h - pad - Px(16, uiScale), w, TEXT_DISABLED, FontPx(12, uiScale, 10, 16));
+            }
         }
     }
 }

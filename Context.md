@@ -49,8 +49,8 @@ FunkyMaker Mobile. It loads `.FNMM` archives (ZIP) and older `.rar` exports,
 plays the chart, renders the scene/events, and supports mods, a chart editor,
 multiplayer, and desktop (Windows/Linux) + Android builds.
 
-- Current version: **0.5.0** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
-  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 8; upstream
+- Current version: **0.5.1** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
+  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 9; upstream
   used 7 for 0.4.9)). The
   updater compares the assembly version with the latest GitHub release, so bump
   all of them together.
@@ -78,6 +78,8 @@ multiplayer, and desktop (Windows/Linux) + Android builds.
   single `TouchControls` shared with the online menu via `SetSharedTouchControls`, `PointerInput.RawTouches`
   so TouchPanel isn't read twice, no click after a drag; Android mods folder rescan after picking it;
   `AntiGravedad` default note style).
+  2026-12-28: upstream `3a58769` (0.5.1) integrated **in the working copy, without a merge commit** (git still shows 2
+  commits behind): version, release packaging notes, GUI alpha clamp. Its easing formulas were not taken (see Easings, §7.3).
 - Main project: `FunkyMakerPlayer/FunkyMakerPlayer.csproj`
 - Target frameworks: `net10.0;net10.0-android`
 - Tested SDK at time of writing: **.NET SDK 10.0.404** (`dotnet --version`).
@@ -201,6 +203,7 @@ Notes:
 │   ├── ModsStorage.cs           desktop mods folder location + move (fork, §13)
 │   ├── LevelFiles.cs            shared level import / delete (fork, §10.1, §12.2)
 │   ├── Game1.Replay.cs          partial: replay recording / playback / online exchange (§12.4)
+│   ├── Game1.ReplayWatch.cs     partial: room replays' unseen tracks, watching controls, jumps (§12.4)
 │   ├── Game1.Online.cs          partial: online room matches (sides, spectating, score bar) (§12.3)
 │   ├── Replay/ReplayData.cs     replay format, ReplayStore (files), ReplayRecorder (§12.4)
 │   ├── FmmNoteSystem.cs         FMM-faithful note system (skin.json "noteSystem": "fmm", §14)
@@ -216,6 +219,7 @@ Notes:
 │   ├── NoteRenderer.cs          note physics, judgement, holds, autoplay,
 │   │                            character animation hooks, multiplayer visuals
 │   ├── EventProcessor.cs        scene events / action packs / camera / HUD
+│   ├── FmmEase.cs               easing tables measured in FMM (§7.3)
 │   ├── NoteStyle.cs             note style loading (PNG + XML atlas)
 │   ├── CodenameNoteStyleRenderer.cs  Codename hold layout (§7.4)
 │   ├── NightmareVisionNoteSkin.cs    Nightmare Vision skin JSON → NoteStyle (§7.4)
@@ -231,6 +235,7 @@ Notes:
 │   ├── AtlasPacker.cs           packs wide strips into GPU-safe atlases
 │   ├── AtlasPageDecoder.cs      (fork) .FML atlas page PNG → premultiplied pixels, fast area-average downscale
 │   ├── SpriteAnimator.cs        per-object animation state machine
+│   ├── CharacterSing.cs         (fork) which notes each strumline sings → character poses
 │   ├── BgSpriteAnimator.cs      type-2 background tiling animation
 │   ├── ArrowEffectManager.cs    receptor visual effects
 │   ├── Settings.cs              persisted global settings (Settings.json)
@@ -414,7 +419,7 @@ Read `FunkyMakerPlayer/FunkyMakerPlayer.csproj` before changing build behavior.
 | `OutputType` | `Exe` (`WinExe` for Windows Release) |
 | `TargetFrameworks` | `net10.0;net10.0-android` |
 | `RollForward` | `Major` |
-| `Version` / `AssemblyVersion` | `0.5.0` |
+| `Version` / `AssemblyVersion` | `0.5.1` |
 | `Nullable` | `enable` |
 | `ImplicitUsings` | `disable` |
 | `PublishReadyToRun` / `TieredCompilation` | `false` |
@@ -500,7 +505,7 @@ dotnet publish FunkyMakerPlayer\FunkyMakerPlayer.csproj -f net10.0-android -c Re
 - Keystore expected at `FunkyMakerPlayer\..\funkymakergame.keystore`
   (repository root), alias `funkymakergame`.
 - Package id: `com.funkymakergame.player`; title `FunkyMaker Player`;
-  `ApplicationVersion=8`, `AndroidVersionCode=8`, display version `0.5.0`.
+  `ApplicationVersion=9`, `AndroidVersionCode=9`, display version `0.5.1`.
 - `SupportedOSPlatformVersion=29`; Release ABIs `arm64-v8a;x86_64`. A 64-bit APK will not
   install on a 32-bit-only phone (`INSTALL_FAILED_NO_MATCHING_ABIS`); 32-bit needs the separate
   Mono build in §1 (CoreCLR has no android-arm runtime). minSdk 29 = Android 10+ only.
@@ -513,6 +518,25 @@ dotnet publish FunkyMakerPlayer\FunkyMakerPlayer.csproj -f net10.0-android -c Re
   `-p:AndroidKeyStore=false` / `-p:RuntimeIdentifiers=...` overrides.
 - `Platforms/Android/AndroidManifest.xml` (`android:largeHeap="true"`, explicit `ModsDocumentProvider` `<provider>`
   with `DOCUMENTS_PROVIDER` `<intent-filter>`) + `Platforms/Android/Resources/**`.
+
+### Release packaging (as done for 0.5.0 and 0.5.1)
+
+`build.ps1` is git-ignored (`*.ps1`), so on clones without it `build.cmd` fails: use the manual
+commands. Run them **one after another** (two builds at once make the `mgcb` step fail). Output goes to
+`Builds/release_<version>/`:
+- `FunkyMakerPlayer_win.zip`: `FunkyMakerPlayer.exe`, `ffmpeg.exe`, `licenses/ffmpeg-LICENSE.txt` and
+  `Assets/updater/FunkyMakerUpdater.exe` (`dotnet publish FunkyMakerUpdater\FunkyMakerUpdater.csproj -c Release`).
+- `FunkyMakerPlayer_linux.zip`: `FunkyMakerPlayer` + `run.sh`, both stored with the executable bit.
+- `FunkyMakerPlayer_v<version>_Android_64bit_Universal.apk` (arm64-v8a + x86_64, CoreCLR) and
+  `_32bit_Universal.apk` (armeabi-v7a + x86, Mono), signed with the official keystore. The owner wants each one
+  universal for its bitness (0.5.0 shipped single-ABI APKs). Two RIDs in one build need `-m:1`, otherwise both
+  inner builds run `mgcb` at once and it fails (MSB3073). From Git Bash (PowerShell 5.1 needs other quoting):
+  ```bash
+  dotnet publish FunkyMakerPlayer/FunkyMakerPlayer.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -m:1 "-p:RuntimeIdentifiers=\"android-arm64;android-x64\""
+  dotnet publish FunkyMakerPlayer/FunkyMakerPlayer.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -m:1 -p:UseMonoRuntime=true -p:PublishTrimmed=false "-p:RuntimeIdentifiers=\"android-arm;android-x86\""
+  ```
+- The two zip names are fixed: `Updater.cs` (`WinAsset` / `LinuxAsset`) looks for them in the GitHub release.
+- Version code: 0.5.0 = 8, 0.5.1 = 9. Android needs it to grow with every release.
 
 ### Test builds (fork, 2026-11-20)
 
@@ -965,9 +989,7 @@ change: dots in folder names are kept).
   `NoteSkins.FmmMaxHealth`. `EventProcessor` divides by 30 to get the engine's
   0..1 health (fork fix; upstream divided by 100, making every level health
   effect ~3.3× too weak). Example above = instakill.
-- Engine health is 0..1 and starts at 0.5. The built-in hit `+0.023` / miss
-  `-0.0475` are FNF-style constants, **not** FMM values (unverified against
-  FunkyMaker, see §18).
+- Engine health is 0..1 and starts at 0.5. What notes give and take: §8.3 (measured in FMM).
 
 - `event.time` is stored in beats/seconds like notes, then **mutated to seconds**
   in the `EventProcessor` constructor when `!TimesAreSeconds`.
@@ -986,15 +1008,15 @@ change: dots in folder names are kept).
   `minHealth`, `alpha`, `duration`, `timeUnit`, `strength`, `shakes`, `delay`,
   `element`.
 - `ObjectSpriteSet` swaps the animator and carries over position/scale/tint/opacity/
-  fixed AND the current anim index, event lock and hold. Required: levels do alts by
+  fixed AND the current anim index (restarted from cell 0, as measured in FMM) and event lock; a hold belongs to
+  the strumline, so it goes on. Required: levels do alts by
   swapping sprites constantly (HEART `mark`↔`markalt`), and some rely on the anim
   continuing on the new sprite (PARADIGM 94.2s `wormtran` keeps looping anim 6).
   (Resetting to idle here was tried and broke HEART.)
-- `ObjectChartChange`: the object whose strumline actually changes always goes to
-  idle, releasing an event lock/hold (FMM behaviour; legacy levels put `changetype`
-  before `changeanim`). Repro: PARADIGM 83.744s. Other objects on the old/new
-  strumline still only reset if not event-locked. Caveat: new-format events with the
-  anim action BEFORE the chart change lose that anim (bwa annaedition 59.625s).
+- `ObjectChartChange` resets no pose (measured in FMM 1.12.9): the object plays on, on strumline -1 its `loop=true`
+  animation repeats for ever, and on a strumline with a hold under way it starts singing it. Only `changetype` from
+  the old formats (`FnmmConverter` adds `resetPose: true`) puts the object, and the others of both strumlines that
+  no event is animating, back on idle: those levels put `changetype` before `changeanim`. Repro: PARADIGM 83.744s.
 
 ### 6.6 `sprite.json`
 
@@ -1247,23 +1269,24 @@ Editor stage preview); `Game1` delegates to it.
 - `Game1._spriteTextureCache` (`name → index → SpriteTextureCacheEntry`) avoids
   recreating textures on song restart/playtest; it is cleared when loading a
   different level.
-- `SpriteAnimator` advances frames, handles loop, speed, offsets, scale,
-  `IsSetByEvent`, `HoldUntil`, and per-object opacity. Every animation starts
-  at frame 0. A character's idle is **always anim 0** (`SpriteAnimator.IdleAnim`;
-  no "1-frame placeholder" heuristic). Character return-to-idle follows FMM:
-  `loop=true` holds the pose for the sing time then idles; `loop=false` **stops
-  on the last frame** (no auto-idle); event-set non-looping anims are protected
-  while they play (notes/misses skip `IsSetByEvent` characters). Notes animate
-  hidden / 0-opacity characters too (no visibility gate), because events run
-  after note renderers each frame: a character revealed on the same note
-  already shows the sing pose.
-  While a hold is active (`HoldUntil`), animations with more than 2 frames loop
-  frames **0–1** (`HOLD_LOOP_FRAMES = 2`), including event anims set mid-hold; on
-  release playback jumps to frame 2 if still in the loop range, plays the rest
-  once and then ends **exactly like a non-hold animation** (`loop=false` freezes
-  on the last frame, `loop=true` poses idle after the sing time, looping event
-  anims keep looping). Seeking re-poses active notes via
-  `FnmmSceneRenderer.TriggerCharacterSing` (same mapping as a note hit).
+- **Character poses** copy FMM 1.12.9 frame by frame, **its bugs included** (owner's decision, 2026-12-28; don't
+  "fix" them). `CharacterSing` knows which notes each strumline is singing and gives the poses; `SpriteAnimator`
+  plays the cells. Order every frame: note renderers (`CharacterSing.Note`) → `Apply` → `EventProcessor.Update` →
+  `Advance`. The Chart and Arrow Camera previews use the same class.
+  - A character's idle is **always anim 0** (`SpriteAnimator.IdleAnim`). `loop=true` goes to idle right after the last
+    cell, set by a note **or by an event**; `loop=false` stays on the last cell. No minimum sing time.
+  - Lanes are applied 0→3 and the last wins. Holds give their pose **every frame**: a tap in a hold shows for one frame
+    at most, and of two holds the higher lane shows, stuck on cell 0 until one ends.
+  - A hold belongs to the strumline, not to the character (whoever joins half way sings it).
+  - While any hold is active every character of the strumline repeats cells **0–1** of what it is playing, idle
+    included. On release the lap ends, then cell 2 and the rest. `HoldLap` = lap length of FMM at 60 fps.
+  - For 0.166 s after `ObjectAnimationSet`, notes restart the current animation instead of playing their pose
+    (`EVENT_LOCK_TIME`); so an event pose on a hold note lasts that long, then the lane's pose returns.
+  - A pose the sprite lacks (`SingAnimFor` isn't clamped any more; miss = anim 5) changes nothing.
+  - Autoplay: a note inside a hold of its own lane waits for the hold to end (`NoteRenderer.UpdateBotplay`).
+  - Hidden / 0-opacity characters are posed too. Not measured in FMM: letting go of a hold early
+    (`OnHoldDropped`, the pose is released) and the purple miss of non-player characters.
+  - Seeking: `CharacterSing.Seek` (holds under way + last note's pose; note action packs are not replayed).
 - `EventProcessor` sprite swaps preserve position/scale/color/opacity/fixed
   state from the previous animator (respecting transform arrays).
 - `BgSpriteAnimator` handles tiling for type-2 backgrounds.
@@ -1275,7 +1298,22 @@ Editor stage preview); `Game1` delegates to it.
 - `GetBaseW()/GetBaseH()`: landscape `2160×1920`, portrait `1920×2160`.
 - Camera `x/y` is the world-space center; `scale` is zoom relative to base.
 - `scrollFactor` on objects controls parallax; `fixed=true` objects draw in
-  screen space.
+  screen space and ignore it.
+- **Parallax (2026-12-28, measured in the real FMM 1.12.9):** drawn position = position +
+  (1 - scrollFactor) * top-left corner of the view. `FnmmSceneRenderer.DrawSceneOrdered` takes that corner from
+  the camera matrix, so beat zoom, shake and world limits are included. `SpriteAnimator.Position` is the
+  position WITHOUT parallax (movements start from it); the shift is `SpriteAnimator.ParallaxOffset`,
+  recomputed every frame and added only when drawing: never put it in `Position`, it would be added
+  twice. `SpriteAnimator.ScrollFactor` is interpolated by movements together with position and scale.
+- **Camera limits:** `CameraState.TargetX/Y` keep the position the scene asks for; `CameraState.LimitToWorld`
+  limits it every frame at the current scale, so a zoom next to a limit follows it and comes back. Scales above
+  1 are valid (current format only; legacy cameras are still capped at 1, not measured).
+- **Beat zoom:** 1% closer every 4 beats, always (also with camera events), decaying 10% per 1/60 s.
+  `BuildCameraMatrix(..., freeView: true)` = editor overview, without beat zoom or limits.
+- `CameraShake` (`CameraState.StartShake`): `shakes - 1` jumps of `strength` units in a random direction, each fading
+  ×0.9 per 1/60 s, every `delay` + 2 frames of 60 fps. Shakes run side by side; the first to end stops the view. A
+  `delay` in **beats** is multiplied by bpm/60 instead of divided (FMM bug, kept).
+  Portrait levels use the same rule but were not measured.
 - `CameraSet` / `CameraZoom` events and beat-synced zoom live in
   `EventProcessor` / `CameraManager`.
 - Auto-camera (`EventProcessor.NotifyNoteHit`): uses the singer's `object.Camera`;
@@ -1284,6 +1322,18 @@ Editor stage preview); `Game1` delegates to it.
   invents a camera at the character's position unless the scene has no cameras.
   Single-camera levels start with auto disabled; a `CameraSet` auto (or out-of-range
   target) event re-enables it.
+- **Easings** (`FmmEase.cs`, 2026-12-28; camera, `CameraZoom`, objects and GUI): tables **measured frame by frame in FMM
+  1.12.9** (`port/tools/calib7.py`, `calib9.py` of the Under Construction project), because its curves are not Godot's nor the
+  usual formulas. `linear`, `default`, `cubic`, `circ`, `bounce`, `back`, `elastic`, `slow` exist; **every other name (quad,
+  sine, expo, quart, quint...) moves like `default`**. `slow` is GameMaker's *Mid Slow*: starts fast, brakes half way, speeds
+  up at the end. This replaced upstream 0.5.1's formulas (its `slow` was a guess, Fast To Slow, never compared with FMM).
+  Measured: `CameraSet`, `CameraZoom`, `ObjectPositionSet`. GUI is assumed to use the same ones. The scale is kept above 0.01.
+  The exporter uses them in `CamSim.ScaleAt`; `SplitVSliceEase` maps names to the nearest FlxEase (`slow` -> linear).
+- A camera bigger than the world: the right / bottom limit wins (measured), not centred as upstream 0.5.1 does.
+- **Vertical levels** (`landscape: false`, measured 2026-12-28 with `calibv.py`): the world is 2160x1920 as always and only the
+  view turns, 1080x1920 at scale 1 (`CameraState.Vertical`, `ViewWidth/Height`). Before, they were drawn with the 1920x1080 view,
+  almost twice too close. Both ends of a camera move are limited at the scale of each frame. Not done: the V-Slice
+  exporter; `BuildFixedMatrix` still pivots at (960, 1080) in vertical levels (not measured).
 
 ### 7.4 HUD
 
@@ -1506,7 +1556,7 @@ Editor stage preview); `Game1` delegates to it.
 | Sick! | ±45 ms | 120 |
 | Good | ±90 ms | 69 |
 | Bad | ±135 ms | 34 |
-| Shit | ±166 ms | 17 |
+| Shit | ±150 ms | 17 |
 | Miss | — | −20 |
 
 - (fork, 2026-11-20) Points follow FunkyMaker Mobile: Sick 120, miss −20 (`NoteRenderer.SCORE_*`,
@@ -1518,7 +1568,9 @@ Editor stage preview); `Game1` delegates to it.
   (score kept as a double, `Score` rounds it). Used for online side balancing (§12); 1 elsewhere.
   `MaxScoreForChart(level, chart)` = Sicks + full holds, avoid-notes excluded;
   `SideScoreMultiplier(level, chart)` = max(player, enemy) perfect score / this chart's (≥ 1).
-- `HIT_WINDOW = 0.166f` is also the miss threshold.
+- `HIT_WINDOW = 0.150f`, early and late, is also the miss threshold (measured in FMM 1.12.9; 0.166 until 2026-12-28).
+  Replays store it (`ReplayTrack.HitWindow`); those without it are judged with the old rules (0.166 and
+  `ShortHoldMisses`), so they keep their result.
 - Hold bonuses: Sick 86 / Good 51 / Bad 26 / Shit 9.
 - Hold minimum completion `0.25`; hold end leniency `0.10 s`; completed hold
   counts as a Sick, failed hold counts as a Shit.
@@ -1529,8 +1581,10 @@ Editor stage preview); `Game1` delegates to it.
 
 ### 8.3 Health
 
-- Manual hit: `+0.023`.
-- Miss: `-0.0475` (not applied to avoid-notes, see §8.5).
+- `UI/HealthBar` constants, **measured in FMM 1.12.9** (`calib8.py`, `calib10.py`; bar 0-30, starts at 15): `HitGain` 0.7
+  whatever the rating, `MissLoss` 2.5 (was 0.0475 of the bar = 1.4), `HoldGain` 2 per second while a hold is held
+  (`NoteRenderer.OnHoldHeld`). Misses are not applied to avoid-notes (§8.5).
+- FMM has no ghost tapping: a press with no note is a miss. Here that is the Ghost Tapping setting (off = like FMM).
 - **No skin-based effects** (fork change): the old fallbacks (skin 1 → health
   0, skin 3 → +0.15, `OnDamageNoteHit`/`OnInstakillNoteHit`/`OnHealNoteHit`)
   were removed. All note effects come from `onPressEvent`/`onMissEvent` packs.
@@ -1548,6 +1602,8 @@ Editor stage preview); `Game1` delegates to it.
   1–5 frame mobile touchscreen / multi-touch micro-drops don't immediately cancel active holds (if truly
   released, completion progress is measured at the original release timestamp).
 - Completed hold counts as Sick and shows the hold confirm animation.
+- Let go early (FMM): never a miss, however short; no more health, and the pose ends as after a complete hold. The release
+  grace above is the Player's own (not measured in FMM).
 - `_holdDuration[lane]`, `_holdEndTime[lane]`, and `_holdReleaseTime[lane]` track active holds.
 
 ### 8.5 Autoplay and note event packs
@@ -1674,8 +1730,8 @@ Editor stage preview); `Game1` delegates to it.
 - **Hide-HUD events in enemy mode** behave as online (`SoftHudEvents` includes `_runEnemy`):
   the GUI event doesn't hide the HUD, judgements or combo; the strumlines only drop to 50 %.
   `GameplayHudOverlay.DrawHUD` takes `softHudEvents` for that.
-- Replays aren't recorded with a rate other than 1.00x or in enemy mode (recorder invalidated
-  "freeplay modifiers"; playback doesn't reproduce them).
+- Replays record the rate and enemy mode too (`ReplayFile.Rate` / `Enemy`, §12.4); playback applies
+  them in `ConfigureRunModifiers` (`ApplyReplayModifiers`).
 - Modifier registry: `PlayModifiers.cs` (`PlayModifier`: id, name, description, category,
   on/off + optional value delegates, `Unavailable(levelPath)`, `BlocksRecords`). Add new ones
   there with their category; `ConfigureRunModifiers` is where gameplay reads them.
@@ -1760,6 +1816,11 @@ strumlines only go down to 50 %, the bar stays. The old `visible`/`value` format
 and right sing poses of note hits (`SceneObject.SingAnimFor`, every sing call site); event animations
 are untouched. Both are nullable: saved only when the level had them. The V-Slice exporter maps the
 new GUI parts (instantly, no transition) but not these two flags.
+
+**Web version** (`FunkyMakerPlayer.BlazorWeb/`, not in git; updated 2026-12-23): its engine is separate,
+`wwwroot/js/funkyWebPlayer.js`, fed by the DTOs of `WebLevelPayload.cs` (the scene object mapping is there
+twice). It has the same three features: `guiAlpha(part)` / `setGuiPart`, `drawStage(w, h, true)` after the
+HUD, and the lane swap in `triggerSing`. There the old `visible`/`value` format only hides the health bar.
 
 No level gets hardcoded behaviour: the fork removed `CorneredEventHandler` (2026-11-26), which
 ran only for the Cornered UUID `01kd72pw682p6mrj4wg388zgz5` and added timed effects copied from
@@ -2299,6 +2360,9 @@ Menus and editors play short sound effects through `UI/UiSfx.cs`.
   from the top (0.15 s fade-in) and loops; leaving that screen fades Jazzroom
   out (0.35 s) and Portraits back in. Starting a match / leaving the menu
   fades everything out (0.35 s); Portraits resumes where it was next time.
+- **Pitch (fixed 2026-12-28):** MonoGame reuses OpenAL sources and never resets the pitch of a
+  `DynamicSoundEffectInstance`, so after a song at another rate the Freeplay previews and this music played at that rate.
+  Both streams set `Pitch = 0` before and after `Play`. Do the same in any new dynamic stream.
 - **Volume:** `Game1.MasterVolume` (master) × `OnlineMenuMusic.Volume` ×
   fade. `OnlineMenuMusic.Volume` is the **Menu Music Volume** row in Settings →
   AUDIO, row "Menu Music" (default 100%, step 5%, persisted as `MenuMusicVolume`). Applied live
@@ -2507,7 +2571,10 @@ CameraSet events; no return events. This editor builds all of it from **areas**.
   only read. Texts in Spanish. `ExportZip` / `ExportZipAsync` (byte[]) are for the web version.
   Dev harness: `FMP_OPEN=vslice` + `FMP_LEVEL`.
 - **`FunkyMakerPlayer.BlazorWeb/VSliceExporter.cs` is a copy of this file** (not in git): copy it again after every
-  change. So the exporter can only use what the web project has (NVorbis yes, `OggLoader` / `AudioDecoder` no).
+  change, together with `FnmmModels.cs` and the other shared files (`cmp` every `.cs` that has the same name in both
+  folders). `Cloudflare_Upload/` (not in git) = the `wwwroot` of `dotnet publish -c Release`. The web keeps the uploaded
+  file's name for its temp file (`TempLevelPath`): the song id comes from it (until 2026-12-23 every web export was
+  "level", so two of those mods replaced each other). In the browser an export takes minutes (31 MB level: 2 min 20 s). So the exporter can only use what the web project has (NVorbis yes, `OggLoader` / `AudioDecoder` no).
 - **Zip rules (Polymod `SysZipFileSystem` / `ZipParser`)**: files at the ROOT of the zip, no slug folder.
   `mods/X.zip` is read as the folder `mods/X/`, and with a folder inside the mod is not found (that was the format
   from 2026-12-18 to 2026-12-21; those zips only work extracted, so export them again). File name and entries in ASCII. No data
@@ -2939,7 +3006,7 @@ States: `MainMenu` (the hub) → `Connecting` → `RoomBrowser` → `RoomSetting
 `WaitingRoom` ↔ `SongSelect`; plus `Leaderboard`. (The `Settings` state is gone since 2026-12-23: see
 ONLINE SETTINGS below.)
 - **Top bar + sidebar** (`.Sidebar.cs`, 2026-12-23, owner's request: every screen the same): BACK top
-  left (`DrawBackButton`, as tall as ≡; the hub has the identity chip there instead), the title in the
+  left (`DrawBackButton`, as tall as ≡; the hub has a red EXIT there, `DrawHubExitButton`, and the identity chip next to it), the title in the
   middle (`DrawScreenHeader`, truncated between the two), ≡ top right (`DrawTopBar` /
   `MenuButtonRect`, same size and place everywhere; Leaderboard puts Refresh left of it). The old
   "Settings" pills (waiting room, old settings screen) and the hub's dropdown are gone. ≡ (click on any
@@ -2967,7 +3034,7 @@ ONLINE SETTINGS below.)
   (purple) on top, an "ONLINE" title with the connection status between the rows, then three locked
   "???" tiles (future Online Levels / Weekly Challenge / Marathon; activating one shows the
   "Coming soon" toast). Right = player card (avatar, name, rank / ELO, W/D/L, win rate; guests:
-  "Log in with Discord"); top left = identity chip, top right = ≡ (the sidebar). Arrows move by a neighbour table (`HubNeighbour`), ENTER / click
+  "Log in with Discord"); top left = EXIT (leaves online, hub item 7) and identity chip, top right = ≡ (the sidebar). Arrows move by a neighbour table (`HubNeighbour`), ENTER / click
   activates, ESC leaves online. **Auto-connect:** the hub starts one background connection per
   visit (`StartConnection`, no Connecting screen); "Offline · Click to retry" retries. ROOMS opens
   the browser when connected, else the old Connecting screen (`ConnectToServer`). While on the hub
@@ -3060,7 +3127,16 @@ ONLINE SETTINGS below.)
   starts (`KeyboardInput.Cancel`; a player crashed when a song started while typing).
 - **Health bar = score difference** (nobody dies online; hit / miss / event health is ignored in a
   match): Versus you − other; Teams your team's average − theirs; Mirror you − leader (− runner-up
-  when you lead). Full bar at 12 % of a perfect run (≥ 1500). The old VS HUD (two bars, cards) was
+  when you lead). Full bar at 12 % of a perfect run (≥ 1500). **Mirror = race track instead**
+  (2026-12-23, `Game1.Race.cs`, `HealthBar.Race` / `DrawRace`): same place and size as the health
+  bar, a flag at the right end (a perfect score on the shared chart, `_raceTotal`), every player a
+  small round Discord avatar (1.4 × bar height, 16-36 px, ring in their colour; you: white halo, drawn
+  on top; players who left: grey, faded) at score / perfect, eased like the score bar. The track fills
+  up to you in your colour. Avatars that would overlap move to a lane above / below the bar. No
+  avatar → `AvatarCache` fallback (circle + initial, `HealthBar.RaceInitial`). Avatars of players who
+  left are remembered (`_raceAvatars`). Room replays draw it too (`ReplayParticipant.Avatar`, saved
+  with the match). Checked with a synthetic 5-player Mirror replay (desktop + phone); not in a live
+  match. The old VS HUD (two bars, cards) was
   removed (`MultiplayerHUD.cs`, `OpponentStateInterpolator.cs` deleted); the normal HUD is used plus a
   scores list (`GameplayHudOverlay.DrawMatchScoreList`, left / right, Teams grouped with averages)
   and the ping badge.
@@ -3090,40 +3166,91 @@ ONLINE SETTINGS below.)
   (hidden MonoGame window): 12 random charts (holds, early releases, skips, ghost taps, ghost
   tapping on and off), recorded at jittery 30–240 fps, replayed at 60 / 144 / 20 fps and jitter,
   also after a gzip-JSON round trip: 48/48 exact. Judging settings are per-renderer overrides
-  (`InputBufferOverride`, `GhostTappingOverride`, `SafeFramesOverride`), so a replay uses the
+  (`InputBufferOverride`, `GhostTappingOverride`, `SafeFramesOverride`, `HitWindowOverride`), so a replay uses the
   recorded player's settings. `ReplayInput` takes precedence over Botplay.
 - **Files:** `<MP storage>/replays/*.fmr` = gzip JSON `ReplayFile` (version, level SHA-256 +
   file / display name, kind `solo` / `online`, match id, duration, `Tracks` with frames, judging
-  settings, `SongStartTime`, `Result`). `ReplayStore` saves / lists / deletes.
+  settings, `SongStartTime`, `Result`). Version 2 (2026-12-23) adds `Rate` / `Enemy` (Freeplay
+  modifiers) and, for room matches, `Mode`, `RivalPlayerId` (whose presses strumline 1 showed;
+  empty = CPU) and `Participants` (`ReplayParticipant`: id, name, hue, side, team, tracks or not).
+  A replay that needs none of that is still written as version 1 (`NeededVersion`), so older builds
+  keep reading it; they refuse version 2. `ReplayStore` saves / lists / deletes; `FindByMatch`
+  caches each file's match id by path + write time.
 - **Solo:** `Game1.ConfigureReplayForStrumline` (called per strumline in `SetupLevel`) attaches a
   `ReplayRecorder` to strumline 0 (not for playtests or unpacked folder levels). Botplay at any
-  point or a seek (`SeekSong`) invalidates it. Saved in the solo song-end branch
-  (`OnSoloSongFinishedForReplay`); failed / quit runs are not saved.
+  point or a seek (`SeekSong`) invalidates it; the song rate / enemy mode don't. Saved in the solo
+  song-end branch (`OnSoloSongFinishedForReplay`); failed / quit runs are not saved.
 - **Online:** recorded the same way (not while spectating); tracks store `ScoreMultiplier` so the
-  balanced score replays exactly. At a normal match end (`OnOnlineMatchFinishedForReplay`) your
-  side is saved, then (Versus: the rival is the other player) your track is uploaded to the online server
-  (`PUT /api/replays?player=me&opponent=them&level=hash`) and the opponent's is polled for up to
-  2 min (`GET ...player=them&opponent=me...`) and added to the file. The opponent's frames carry
-  **their own song times**, so the replay shows when they really pressed, not when packets
-  arrived. A track whose `MatchStartServerMs` (synced server time at song start) differs by more
-  than 30 s is from an older match and is ignored. Disconnected matches aren't saved. Needs the
-  server's replay endpoints (`/api/replays`; on the Worker stored in R2 `replays/`, kept 1 day).
+  balanced score replays exactly, and the room id (`RoomClient.YouId`) as `PlayerId`. Every frame
+  carries **the player's own song time**, so a replay shows when each player really pressed, not
+  when their packets arrived. At a normal match end (`OnOnlineMatchFinishedForReplay`) your side
+  is saved, then `ExchangeRoomTracksAsync` uploads it keyed by match
+  (`PUT /api/replays?match=M&player=me`, first upload wins: 409 = already there) and polls every
+  other participant's (`GET ...match=M&player=them`, every 4 s for up to 3 min), adding each to the
+  file as it arrives. For older builds it also uploads the old pairwise key to the rival
+  (`?player=me&opponent=rival&level=hash`) and looks for the rival's track there (rejected if its
+  `MatchStartServerMs` differs by more than 30 s). Players who quit or didn't finish have no track.
+  Version 1 online replays (no `Mode`) still use the old two-track exchange code path when
+  watched. Server: Worker `worker/src/replays.ts`, R2 `replays/match/<match>/<player>.gz` and
+  `replays/<player>/<opponent>/<level>.gz`, read for 30 min, deleted after 1 day.
 - **Watching:** main menu → REPLAYS (`UI/ReplayBrowser`: ALL / SOLO / ONLINE, Enter / click
   watch; "..." options menu (§10.0) with WATCH, SHOW IN FOLDER (desktop), DELETE (asks first);
-  no Delete / Options / Q-E keys any more: Left/Right change the filter), or Freeplay's
-  attempts window (§10.1). `Game1.StartReplay` finds the level by hash (levels folder via
-  `LocalLevelIndex`, then the official disk cache via `LevelCache.WriteTempFileForHash`) and loads
-  it; `_pendingReplay` becomes `_activeReplay` in `ResetGameplayStateForLevelLoad`, so any normal
-  load clears it, while pause → Restart (`RestartSong` → `SetupLevel`) restarts the replay.
-  Online replays use the match layout without being a match (`IsDuelReplay`, `duelLayout` /
-  `duelRole` in `SetupLevel`): you on strumline 0 with your chart, the opponent on strumline 1
-  driven by their track (miss sounds muted). The match HUD's opponent score / misses / health come
-  from strumline 1 (`UpdateDuelReplayStats`; health uses the hit / miss rule only, level events on
-  the opponent's health aren't replayed). While watching: no recording, no game over, no seeking,
-  a top banner (`DrawReplayBanner`). At the end each track's result is compared with the recorded
-  one; a mismatch shows "Replay drifted...".
-- **Not done yet:** WATCH button on the leaderboard's Recent Matches, pause / speed / seek
-  controls, sharing replay files. Not tested in the running game UI yet.
+  no Delete / Options / Q-E keys any more: Left/Right change the filter; room replays show their
+  mode badge, 3+ tracks a ranked list, solo ones their rate / enemy side), Freeplay's attempts
+  window (§10.1), the solo results screen's WATCH REPLAY, or the online leaderboard: RECENT
+  MATCHES → a match's standings → WATCH REPLAY (only when this device has that match's replay;
+  Enter or the button; `MultiplayerMenu.WatchReplayRequest` → `Game1.StartReplay(.., returnToOnline:
+  true)`; leaving the replay or its results goes back to those standings, `_replayReturnToOnline`).
+  `Game1.StartReplay` finds the level by hash (levels folder via `LocalLevelIndex`, then the
+  official disk cache via `LevelCache.WriteTempFileForHash`) and loads it; `_pendingReplay` becomes
+  `_activeReplay` in `BeginReplayStateForLoad`, so any normal load clears it, while pause →
+  Restart (`RestartSong` → `SetupLevel`) restarts the replay. Online replays use the match layout
+  without being a match (`IsDuelReplay`, `duelLayout` / `duelRole` in `SetupLevel`): you on
+  strumline 0 with your chart, strumline 1 the opponent's track (miss sounds muted); each track
+  plays on the chart it was recorded on (`ReplayChartFor`). The match HUD's opponent numbers come
+  from strumline 1 (`UpdateDuelReplayStats`).
+- **Room replays** (`IsRoomReplay`, `Game1.ReplayWatch.cs`): the live layout (extra strumlines
+  played by the CPU and hidden, `HideExtras`), strumline 1 = the rival's track, or the CPU when the
+  rival was the CPU (Mirror, Teams with the CPU setting). Every other track is played unseen by a
+  `NoteRenderer` without a style (`_replayGhosts`, `SimulateReplayTo(NoteTime)` each frame), so the
+  score list shows everyone with a track and the health bar is the match's score difference
+  (`ScoreHealthBar`, `ApplyScoreBar`, `ScoreDifference(mode, players, pov, scores)` shared with live
+  matches), from the real press times. Players without a track are left out (a message says so).
+  Solo and version 1 online replays keep the hit / miss health rule; level events on the
+  opponent's health aren't replayed.
+- **Replay strip** (`DrawReplayStrip`, drawn on the backbuffer after `DrawInternal`): a bar *under*
+  the game picture, so nothing covers the HUD. `ComputeLetterbox(.., withReplayStrip: true)` takes
+  `ReplayStripPixels(windowH)` (6.5% of the height, 8.5% on touch, 34-110 px, × the slide
+  `_replayStrip`, 6/s) off the height before fitting the picture; every pointer mapping uses the same
+  letterbox, so pause menu / results / touch stay aligned (`EnsureRenderTarget` passes false). The
+  strip shows only on the gameplay screen (`ReplayScreenOnTop`: not on the loading screen, results,
+  menus or an error). Left to right: REPLAY + who (room: you | mode, N players; duel: A vs B; solo:
+  name, rate / enemy side) or the current replay message (yellow), then -5s, PLAY / PAUSE
+  (`PauseSong` / `ResumeSong`, no pause menu; world dt 0 while paused), +5s, speed (0.5x-2x cycled, limited so recorded rate × speed stays within the
+  music pitch range: `ClockRate` = `_runRate × _replaySpeed`, used by the clock, `NoteTime`, the
+  countdown and the music pitch; `SetReplaySpeed` moves the clock anchor), progress bar (click or
+  drag, seeks on release), time, and a **fullscreen** button (corner brackets) that hides the strip
+  (`_replayStripHidden`, kept for the session) so the game fills the window; a small button in the
+  bottom-right corner (`DrawReplayShowButton`, fades after 2 s without mouse movement, 45% on touch)
+  brings it back. Input in window pixels (`UpdateReplayControls`, Android raw touches). No new keys; the Timeskip keys jump in replays too (`SeekSong` →
+  `ReplaySeek`). **Jumping:** back = `NoteRenderer.RewindReplay` (all notes back, stats zero) then
+  `SimulateReplayTo(target)` (60 fps steps); forward = simulated on from where it is. Callbacks are
+  detached meanwhile (no characters / popups / sounds / level events for the skipped notes), except
+  a forward jump's hit / miss health; a jump back restores the health logged while watching
+  (`_replayHealthLog`). Then `SeekSong(.., replaySeek: true)` moves the clock, events, CPU
+  strumlines and music. After a jump the end result is only logged (`[Replay] ... matches /
+  DESYNC`), not warned about. **Verified 2026-12-23** on saved replays (dev harness below): a duel
+  (17 s) and a 4-minute duel at 2x with jumps back and forward, a solo run with jumps, a solo run
+  forced to 1.5x, and a synthetic 4-player Teams replay (3 tracks + one without) at 2x with jumps:
+  every track matched its recorded result.
+- While watching: no recording, no game over, no top banner (`DrawReplayBanner` only draws
+  messages outside replays; in replays they go in the strip). At the end each track's result is
+  compared with the recorded one; a mismatch shows "Replay drifted...".
+- **Dev harness:** `FMP_OPEN=replay:<part of the file name>` watches a saved replay (starts by
+  itself); `FMP_REPLAY_SPEED=<x>`; `FMP_REPLAY_HIDDEN=1` starts with the strip hidden;
+  `FMP_OPEN=online:detail` + `FMP_FAKE_REPLAY=1` shows WATCH REPLAY with any saved replay.
+- **Not done yet:** sharing / importing replay files. The room exchange was tested against saved
+  replays only, not in a live match.
 
 ### 12.5 Picks, votes, Teams osu! and lobby settings (fork, 2026-11-27; protocol still 4)
 
@@ -4084,8 +4211,8 @@ ppy/osu (MIT): `LegacyBeatmapDecoder`, `ConvertHitObjectParser`, `ManiaBeatmapCo
 - The old blocking `CheckAndUpdate()` path is still in `Updater.cs` but is no
   longer called.
 - `FunkyMakerUpdater/` is a standalone source project (target
-  `FunkyMakerPlayer_win.zip`); there is **no built exe** and no
-  `Assets/updater/` in the repo.
+  `FunkyMakerPlayer_win.zip`). Its exe isn't in the repo nor built with the game: publish it apart and
+  ship it in the Windows zip as `Assets/updater/FunkyMakerUpdater.exe` (see "Release packaging", §4).
 
 ### Discord RPC
 
@@ -4221,11 +4348,10 @@ Status key: **[fixed]** resolved in the current tree; **[open]** still applies
    changes any non-`.fnmm`/`.zip` target to `.fnmm`, and `FnmmSaver.Save`
    (fork) also redirects `.rar` to a sibling `.fnmm`; the original `.rar` is
    left intact. Loading sniffs magic bytes, so older misnamed saves still load.
-10. **[open]** **Updater assets missing.** No `Assets/updater/FunkyMakerUpdater.exe`
-    and no built updater; Windows falls back to the batch method. The old
-    blocking `Updater.CheckAndUpdate()` is now dead code. **Suggestion:** ship
-    the updater under `Assets/updater/` or drop the exe branch, and delete
-    `CheckAndUpdate()`.
+10. **[open]** **Updater leftovers.** The release zip ships `Assets/updater/FunkyMakerUpdater.exe`
+    since 0.5.0, but it must be published by hand (without it Windows falls back to the batch
+    method). The old blocking `Updater.CheckAndUpdate()` is now dead code. **Suggestion:** build
+    the updater with the game's publish and delete `CheckAndUpdate()`.
 11. **[by design]** **Obfuscation not automatic.** `confuser.crproj`/`obfuscar.xml`
     exist; the Obfuscar MSBuild target stays commented out. **Suggestion:** wire
     the target up or remove the configs so builds are not assumed obfuscated.
@@ -4330,7 +4456,10 @@ After any change:
 them): `FMP_WINDOW=1200x540` (window size; 1200x540 = a 2400x1080 phone at half size),
 `FMP_TOUCH_SIM=1.5` (act as a touch screen with that `UiScale.Touch`; `PointerInput.IsTouch` is
 true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:screen] | modsfolder |
-folderaccess | notice | level | play | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `play` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+folderaccess | notice | level | play | pause | exit | stickers | arrowcam[:area[:seconds]] |
+replay:<file name part> | roomloading[:versus|teams|mirror]` (`level` / `play` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+`replay` watches a saved replay (§12.4); `roomloading` shows the room match loading screen, still
+waiting, with made-up players;
 `play` also starts the song by itself on the loading screen, with no pause;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
 `create`, `browser`, `top`, `recent`, `stats`, `detail` (first recent match), `sidebar`
@@ -4350,6 +4479,8 @@ four touch columns as if all were pressed), `FMP_SHOT=out.png` + `FMP_SHOT_DELAY
 (save the window as a PNG after that many seconds and quit), or `FMP_SHOT_AT=2,4.1,6` with `FMP_SHOT`
 (one shot each time playback reaches those seconds, in that order, `out_2.png`…, then quit; the game does not
 auto-pause without focus then, so it works when launched from a terminal; use with `FMP_OPEN=play`),
+`FMP_POSELOG=file.csv` (per drawn frame: time, view, anim.cell of every object) and `FMP_AUTOPLAY=0/1`, `FMP_KEYS=0:6.05-6.2,...` (player presses by song time; the pose log
+then ends with the health), `FMP_STORAGE=folder` (scores and replays go there), `FMP_OPEN=chart[:seconds]` (Chart Editor playing),
 `FMP_SEEK=1>230,231>221` (a timeskip to the second after `>` when the song reaches the one before it; with
 `FMP_SHOT_AT`, a time a jump goes past is only shot once playback reaches it). Example (Git Bash, from
 `FunkyMakerPlayer/bin/Debug/net10.0`):

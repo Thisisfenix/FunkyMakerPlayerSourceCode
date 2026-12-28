@@ -218,6 +218,7 @@ namespace FunkyMakerPlayer.Multiplayer
             _leaderboardScrollOffset = 0;
             _leaderboardSyncedOnline = false;
             _matchDetail = null;
+            _matchDetailReplay = null;
             RequestLeaderboardRefresh();
         }
 

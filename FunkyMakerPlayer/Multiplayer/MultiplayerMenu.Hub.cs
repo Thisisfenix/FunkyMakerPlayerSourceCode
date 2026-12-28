@@ -17,8 +17,8 @@ namespace FunkyMakerPlayer.Multiplayer
     /// </summary>
     public partial class MultiplayerMenu
     {
-        // Hub items: 0 ROOMS, 1 LEADERBOARDS, 2-4 locked, 5 player card, 6 ≡ menu button
-        private const int HubRooms = 0, HubLeaderboards = 1, HubCard = 5, HubMenuButton = 6;
+        // Hub items: 0 ROOMS, 1 LEADERBOARDS, 2-4 locked, 5 player card, 6 ≡ menu button, 7 EXIT
+        private const int HubRooms = 0, HubLeaderboards = 1, HubCard = 5, HubMenuButton = 6, HubExit = 7;
         private int _hubSelection;
         /// <summary>The automatic connection was started for this visit (reset when the online menu is entered again or on Retry).</summary>
         private bool _hubConnectTried;
@@ -117,13 +117,14 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>Arrow-key neighbour of a hub item (dir: 0 left, 1 right, 2 up, 3 down); -1 = none.</summary>
         private static int HubNeighbour(int item, int dir) => (item, dir) switch
         {
-            (0, 1) => 1, (0, 2) => HubMenuButton, (0, 3) => 2,
+            (0, 1) => 1, (0, 2) => HubExit, (0, 3) => 2,
             (1, 0) => 0, (1, 1) => HubCard, (1, 2) => HubMenuButton, (1, 3) => 3,
             (2, 1) => 3, (2, 2) => 0, (2, 3) => 4,
             (3, 0) => 2, (3, 1) => HubCard, (3, 2) => 1, (3, 3) => 4,
             (4, 1) => HubCard, (4, 2) => 2,
             (HubCard, 0) => 1, (HubCard, 2) => HubMenuButton,
-            (HubMenuButton, 0) => 1, (HubMenuButton, 3) => HubCard,
+            (HubExit, 1) => HubMenuButton, (HubExit, 3) => 0,
+            (HubMenuButton, 0) => HubExit, (HubMenuButton, 3) => HubCard,
             _ => -1,
         };
 
@@ -140,6 +141,7 @@ namespace FunkyMakerPlayer.Multiplayer
                     else OpenLoginDialog();
                     break;
                 case HubMenuButton: OpenSidebar(); break;
+                case HubExit: ExitOnline(); break;
             }
         }
 
@@ -154,9 +156,11 @@ namespace FunkyMakerPlayer.Multiplayer
             DrawHubNotes(sb, pixel, sw, sh, s);
 
             int margin = Px(28, s, 12);
-            DrawPlayerIdentityChip(sb, font, pixel, margin, Px(18, s, 10), s);
+            // EXIT where BACK is on the other screens, your name chip next to it
+            var exit = DrawHubExitButton(sb, font, pixel, margin, sw, s);
+            DrawPlayerIdentityChip(sb, font, pixel, exit.Right + Px(14, s, 8), exit.Y + (exit.Height - Px(38, s, 28)) / 2, s);
 
-            // ≡ (top right, the shared top bar; the hub has no BACK: ESC / EXIT ONLINE leave)
+            // ≡ (top right, the shared top bar; the hub draws its own EXIT)
             int barBottom = DrawTopBar(sb, font, pixel, sw, s, null, _hubSelection == HubMenuButton && !_sidebarOpen);
 
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, s,
@@ -202,6 +206,23 @@ namespace FunkyMakerPlayer.Multiplayer
             int wideW = (int)(gridW * 0.62f);
             DrawHubTile(sb, font, pixel, s, 4, new Rectangle(gridX + (gridW - wideW) / 2, y1 + tileH + gap, wideW, wideH), null, null, 4, HUB_LOCKED);
 
+        }
+
+        /// <summary>Red EXIT button (top left): leaves the online menu, like ESC and the sidebar's EXIT ONLINE.</summary>
+        private Rectangle DrawHubExitButton(SpriteBatch sb, SpriteFont font, Texture2D pixel, int x, int sw, float s)
+        {
+            string label = FunkyMakerPlayer.UI.PointerInput.IsTouch ? "<  EXIT" : "ESC  EXIT";
+            int f = FontPx(16, s, 12, 23);
+            Vector2 sz = MeasureText(font, label, f);
+            var bar = MenuButtonRect(sw, s);
+            var r = new Rectangle(x, bar.Y, Math.Max(Px(120, s), (int)sz.X + Px(32, s)), bar.Height);
+            bool selected = _hubSelection == HubExit && !_sidebarOpen;
+            bool lit = selected || (r.Contains(_lastMousePos) && !_sidebarOpen);
+            DrawPanel(sb, pixel, r.X, r.Y, r.Width, r.Height, Color.Lerp(BG_MEDIUM, ACCENT_ERROR, lit ? 0.75f : 0.45f),
+                selected ? Color.White : ACCENT_ERROR, lit ? 2 : 1);
+            DrawText(sb, font, label, new Vector2(r.X + (r.Width - sz.X) / 2f, r.Y + (r.Height - sz.Y) / 2f), Color.White * _fadeAlpha, f);
+            Hit($"hub:{HubExit}", r);
+            return r;
         }
 
         /// <summary>Notes drifting up behind the hub, in the four arrow colours.</summary>

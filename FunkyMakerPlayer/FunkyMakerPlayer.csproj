@@ -7,8 +7,8 @@
     <TieredCompilation>false</TieredCompilation>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>0.5.0</Version>
-    <AssemblyVersion>0.5.0</AssemblyVersion>
+    <Version>0.5.1</Version>
+    <AssemblyVersion>0.5.1</AssemblyVersion>
     <!-- Test build gate (fork, TestGate.cs): true = the game only starts while the online server's
          /api/testing says testing is open (needs internet). Set it here, or per build with
          -p:FunkyTestBuild=true. Keep false for normal releases. -->
@@ -36,9 +36,9 @@
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <ApplicationId>com.funkymakergame.player</ApplicationId>
     <ApplicationTitle>FunkyMaker Player</ApplicationTitle>
-    <ApplicationVersion>8</ApplicationVersion>
-    <ApplicationDisplayVersion>0.5.0</ApplicationDisplayVersion>
-    <AndroidVersionCode>8</AndroidVersionCode>
+    <ApplicationVersion>9</ApplicationVersion>
+    <ApplicationDisplayVersion>0.5.1</ApplicationDisplayVersion>
+    <AndroidVersionCode>9</AndroidVersionCode>
     <AndroidManifest>Platforms\Android\AndroidManifest.xml</AndroidManifest>
     <!-- Disable AOT; disable trimming by default on Mono (32-bit) to keep reflection safe while keeping CoreCLR 64-bit APKs compact (~40 MB) -->
     <RunAOTCompilation>false</RunAOTCompilation>
