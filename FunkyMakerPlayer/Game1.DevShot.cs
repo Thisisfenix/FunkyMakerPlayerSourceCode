@@ -32,7 +32,7 @@ namespace FunkyMakerPlayer;
 /// scale of the view and, per object, animation and cell. To compare with a frame by frame recording of FMM.
 /// <c>FMP_AUTOPLAY=0/1</c>: autoplay for this run, whatever the settings say (nothing is saved).</item>
 /// <item><c>FMP_KEYS=0:6.05-6.2,1:7-7.4</c> (lane:from-to, song seconds): presses the player's keys at those times;
-/// the pose log then ends with the health. <c>FMP_STORAGE=folder</c>: scores, replays and online settings go there.
+/// the pose log then ends with the health and score/misses/accuracy. <c>FMP_STORAGE=folder</c>: scores, replays and online settings go there.
 /// A replay's level is also looked for in <c>FMP_LEVEL</c>.</item>
 /// </list>
 /// </summary>
@@ -399,7 +399,8 @@ public partial class Game1
             .Append(((a.Y + b.Y) / 2f).ToString("F2", inv)).Append(';').Append(((b.X - a.X) / (_events?.Camera.ViewWidth ?? 1920f)).ToString("F5", inv));
         foreach (var anim in _objAnimators)
             line.Append(';').Append(anim == null || !anim.Visible ? "-" : $"{anim.CurrentAnimIndex}.{anim.CurrentCell}");
-        if (NoteRenderer.DevKeys != null && _healthBar != null) line.Append(";h").Append(_healthBar.Health.ToString("F4", inv));
+        if (NoteRenderer.DevKeys != null && _healthBar != null) line.Append(";h").Append(_healthBar.Health.ToString("F4", inv))
+            .Append(";s").Append(_noteRenderers[0].Score).Append('/').Append(_noteRenderers[0].Misses).Append('/').Append(_noteRenderers[0].Accuracy.ToString("F2", inv));
         _devPoseLog.WriteLine(line);
     }
 

@@ -1816,7 +1816,6 @@ public static class FnmmSceneRenderer
         var objs = level.Scene.Objects;
         bool isLandscape = level.Scene.Landscape;
         float camScale = events?.Camera.Scale ?? 1f;
-        Matrix fixedWorldMatrix = cameraManager?.BuildFixedMatrix(sw, sh, isLandscape, camScale) ?? Matrix.Identity;
 
         // Parallax reference, like FMM: the world point at the top-left corner of the view, taken from the
         // camera matrix itself so beat zoom, shake and world limits are always included.
@@ -1861,23 +1860,18 @@ public static class FnmmSceneRenderer
             }
             else
             {
-                bool normalized = obj.X >= 0f && obj.X <= 1f && obj.Y >= 0f && obj.Y <= 1f;
-                wantMode = normalized ? 1 : 2;
+                wantMode = 1; // always a fraction of the screen, whatever the numbers (FMM: 540 is off the screen)
             }
 
             int matrixMode = wantMode;
-            if (obj.Fixed && wantMode == 2 && hasPositionEvents)
-                matrixMode = 1;
 
             anim.LastDrawMatrix = matrixMode == 0 ? camMatrix
-                                : matrixMode == 2 ? fixedWorldMatrix
                                 : Matrix.Identity;
 
             if (matrixMode != currentMode || wantBilinear != currentBilinear)
             {
                 if (currentMode >= 0) sb.End();
                 Matrix? matrix = matrixMode == 0 ? camMatrix
-                               : matrixMode == 2 ? fixedWorldMatrix
                                : (Matrix?)null;
                 if (outputTransform.HasValue)
                     matrix = (matrix ?? Matrix.Identity) * outputTransform.Value;
@@ -1892,11 +1886,7 @@ public static class FnmmSceneRenderer
 
             if (!hasActiveTween)
             {
-                if (obj.Fixed && wantMode == 2 && hasPositionEvents)
-                {
-                    // EventProcessor owns anim.Position via tween
-                }
-                else if (!hasPositionEvents || hasTransformArray)
+                if (!hasPositionEvents || hasTransformArray)
                 {
                     Vec2 scrollFactor = obj.GetScrollFactor();
                     anim.Position = new Vector2(pos.X, pos.Y);

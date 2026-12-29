@@ -61,7 +61,7 @@ public static class GameplayHudOverlay
     public static GameplayStats CalculateStats(NoteRenderer? renderer)
     {
         if (renderer == null)
-            return new GameplayStats(0, 0, 0, 0, 0, 0, 0, 100f);
+            return new GameplayStats(0, 0, 0, 0, 0, 0, 0, 0f);
 
         int sicks = renderer.Sicks;
         int goods = renderer.Goods;
@@ -69,15 +69,7 @@ public static class GameplayHudOverlay
         int shits = renderer.Shits;
         int misses = renderer.Misses;
 
-        int totalNotes = sicks + goods + bads + shits + misses;
-        float accuracy = 100f;
-        if (totalNotes > 0)
-        {
-            float weightedHits = (sicks * 1.0f) + (goods * 0.75f) + (bads * 0.5f) + (shits * 0.25f);
-            accuracy = (weightedHits / totalNotes) * 100f;
-        }
-
-        return new GameplayStats(renderer.Score, renderer.Combo, misses, sicks, goods, bads, shits, accuracy);
+        return new GameplayStats(renderer.Score, renderer.Combo, misses, sicks, goods, bads, shits, renderer.Accuracy);
     }
 
     /// <summary>
@@ -358,7 +350,7 @@ public static class GameplayHudOverlay
                              stats.Accuracy >= 80f ? Color.Yellow :
                              stats.Accuracy >= 60f ? new Color(255, 200, 100) :
                                                      new Color(255, 100, 100);
-            string accText = ErrorOverlay.Safe($"Accuracy: {stats.Accuracy:F1}%");
+            string accText = ErrorOverlay.Safe($"Accuracy: {stats.Accuracy:F2}%");
             float accScale = statsScale * hudSettings.AccuracyScale;
             var accPos = new Vector2(hudSettings.AccuracyPosition.X, hudSettings.AccuracyPosition.Y);
             DrawShadowedText(spriteBatch, font, accText, accPos, accColor, accScale);

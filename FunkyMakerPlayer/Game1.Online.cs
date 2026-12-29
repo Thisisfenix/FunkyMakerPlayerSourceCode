@@ -60,10 +60,10 @@ public partial class Game1
 
     /// <summary>
     /// Accuracy reported online. 100 % has to be earned: with no judged notes at all (an empty chart
-    /// on your side, or nothing played yet) it is 0 %, not the 100 % <see cref="ComputeAccuracy"/> gives.
+    /// on your side, or nothing played yet) it is 0 %, also in old replays.
     /// </summary>
     private static float MatchAccuracy(NoteRenderer r) =>
-        r.Sicks + r.Goods + r.Bads + r.Shits + r.Misses == 0 ? 0f : ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses);
+        r.Sicks + r.Goods + r.Bads + r.Shits + r.Misses == 0 ? 0f : r.Accuracy;
 
     private static int MatchMisses(NoteRenderer r) => r.Misses;
 

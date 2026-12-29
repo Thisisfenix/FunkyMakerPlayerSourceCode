@@ -122,7 +122,7 @@ public partial class Game1
         var current = new FreeplayAttempt
         {
             Score = r?.Score ?? 0,
-            Accuracy = r == null ? 0f : ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+            Accuracy = r == null ? 0f : r.Accuracy,
             Misses = r?.Misses ?? 0,
             MaxCombo = _playerMaxCombo,
             Sicks = r?.Sicks ?? 0, Goods = r?.Goods ?? 0, Bads = r?.Bads ?? 0, Shits = r?.Shits ?? 0,
@@ -306,7 +306,7 @@ public partial class Game1
             UnstableRate = ur,
             ChartNotes = RunChartInfo().Notes,
             Score = r.Score,
-            Accuracy = ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+            Accuracy = r.Accuracy,
             Misses = r.Misses,
             MaxCombo = _playerMaxCombo,
             Sicks = r.Sicks, Goods = r.Goods, Bads = r.Bads, Shits = r.Shits,

@@ -1348,22 +1348,9 @@ public class EventProcessor
                             var transform = obj.Transform[posIdx];
                             targetPos = new Vector2(transform.Position.X, transform.Position.Y);
                             
-                            // CRITICAL: If object is fixed, check if coordinates need conversion
-                            // Use same logic as Game1.cs: check initial obj.X/Y to determine coordinate type
+                            // Fixed objects: fractions of the screen (1280×720, or 720×1280 in vertical levels)
                             if (obj.Fixed)
-                            {
-                                // Use INITIAL coordinates (obj.X/Y) to determine if normalized, not Transform coords
-                                bool isNormalized = obj.X >= 0f && obj.X <= 1f && obj.Y >= 0f && obj.Y <= 1f;
-                                
-                                if (isNormalized)
-                                {
-                                    // Normalized coordinates (0-1): convert to screen pixels
-                                    int screenW = 1280; // Default width
-                                    int screenH = 720;  // Default height
-                                    targetPos = new Vector2(targetPos.X * screenW, targetPos.Y * screenH);
-                                }
-                                // else: pixel coordinates, use as-is
-                            }
+                                targetPos *= _level.Scene.Landscape ? new Vector2(1280f, 720f) : new Vector2(720f, 1280f);
                         }
                         else
                         {

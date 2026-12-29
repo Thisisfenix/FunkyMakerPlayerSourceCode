@@ -151,7 +151,7 @@ public class MultiplayerResultsScreen
         // Your judgement breakdown.
         if (_mine != null)
         {
-            string stats = $"Sick: {_mine.Sicks}   Good: {_mine.Goods}   Bad: {_mine.Bads}   Shit: {_mine.Shits}   Miss: {_mine.Misses}   Max combo: {_mine.MaxCombo}";
+            string stats = $"Sick: {_mine.Sicks}   Good: {_mine.Goods}   Bad: {_mine.Bads}{(_mine.Shits > 0 ? $"   Shit: {_mine.Shits}" : "")}   Miss: {_mine.Misses}   Max combo: {_mine.MaxCombo}";
             DrawCentered(sb, font, stats, sh * 0.88f, 0.55f, Color.Gray * a, sw);
         }
 

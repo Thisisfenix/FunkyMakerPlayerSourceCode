@@ -2633,14 +2633,7 @@ public partial class Game1 : Game
         if (_noteRenderers != null && _noteRenderers.Count > 0)
         {
             var playerRend = _noteRenderers[0];
-            int totalNotes = playerRend.Sicks + playerRend.Goods + playerRend.Bads + playerRend.Shits + playerRend.Misses;
-            float acc = 100f;
-            if (totalNotes > 0)
-            {
-                float weightedHits = (playerRend.Sicks * 1.0f) + (playerRend.Goods * 0.75f) +
-                                     (playerRend.Bads * 0.5f) + (playerRend.Shits * 0.25f);
-                acc = (weightedHits / totalNotes) * 100f;
-            }
+            float acc = playerRend.Accuracy;
 
             Console.WriteLine($"[Game1] Match ended due to disconnect");
             Console.WriteLine($"  Your Score: {playerRend.Score} | Accuracy: {acc:F1}%");
@@ -2976,15 +2969,6 @@ public partial class Game1 : Game
             _songEndDelay = 0f;
         }
     }
-
-    private static float ComputeAccuracy(int sicks, int goods, int bads, int shits, int misses)
-    {
-        int totalNotes = sicks + goods + bads + shits + misses;
-        if (totalNotes <= 0) return 100f;
-        float weightedHits = (sicks * 1.0f) + (goods * 0.75f) + (bads * 0.5f) + (shits * 0.25f);
-        return (weightedHits / totalNotes) * 100f;
-    }
-
 
     /// <summary>
     /// Returns the visual left-to-right order for strumlines.
@@ -3888,17 +3872,6 @@ public partial class Game1 : Game
             _spriteBatch, _level, _objAnimators, _events, _cameraManager,
             sw, sh, camMatrix, null, includeFixedOverlays: true, outputTransform: RtScaleMatrix,
             aboveHudPass: true);
-    }
-
-    /// <summary>
-    /// Camera-independent matrix for fixed world-coord objects.
-    /// Same pixel scale as the world camera but pivoted at world center — no pan/shake.
-    /// </summary>
-    private Matrix BuildFixedMatrix(int sw, int sh)
-    {
-        bool isLandscape = _level?.Scene.Landscape == true;
-        float camScale = _events?.Camera.Scale ?? 1f;
-        return _cameraManager?.BuildFixedMatrix(sw, sh, isLandscape, camScale) ?? Matrix.Identity;
     }
 
     /// <summary>

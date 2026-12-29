@@ -197,7 +197,7 @@ public partial class Game1
             var track = TrackForStrumline(_activeReplay, index);
             if (track != null)
             {
-                renderer.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime, track.HitWindow);
+                renderer.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime, track.HitWindow, track.Rules);
                 renderer.ScoreMultiplier = track.ScoreMultiplier > 0 ? track.ScoreMultiplier : 1.0;
                 renderer.SetIsPlayer(true);
                 renderer.DisableBotplay = true;
@@ -233,6 +233,7 @@ public partial class Game1
         recorder.Track.GhostTapping = NoteRenderer.GhostTapping;
         recorder.Track.SafeFrames = NoteRenderer.SafeFramesTime;
         recorder.Track.HitWindow = NoteRenderer.HIT_WINDOW;
+        recorder.Track.Rules = ReplayTrack.FmmRules;
         recorder.Track.ScoreMultiplier = renderer.ScoreMultiplier;
         var mp = Multiplayer.MultiplayerSettings.Instance;
         recorder.Track.PlayerId = mp.PlayerId;
@@ -307,7 +308,7 @@ public partial class Game1
     {
         Score = r.Score, Misses = r.Misses, Sicks = r.Sicks, Goods = r.Goods, Bads = r.Bads, Shits = r.Shits,
         MaxCombo = maxCombo,
-        Accuracy = ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+        Accuracy = r.Accuracy,
     };
 
     /// <summary>Song finished normally (solo): save the recording, or check a watched replay.</summary>

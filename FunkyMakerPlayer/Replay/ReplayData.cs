@@ -59,6 +59,9 @@ public sealed class ReplayTrack
     public float SafeFrames { get; set; }
     /// <summary>How early / late (seconds) a note could be hit. 0 = recorded before 2026-12-28, when it was 0.166.</summary>
     public float HitWindow { get; set; }
+    /// <summary>Scoring rules of the run: 0 = FNF's (before FMM's were measured, 2026-12-28), <see cref="FmmRules"/> = FMM's.</summary>
+    public int Rules { get; set; }
+    public const int FmmRules = 1;
     /// <summary>First positive song time of the run (safe frames start there).</summary>
     public float SongStartTime { get; set; } = -1f;
     /// <summary>

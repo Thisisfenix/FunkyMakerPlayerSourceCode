@@ -315,13 +315,15 @@ public class HudSettings
         hud = hud.GetDownscrollAdjusted(screenHeight);
         if (vertical)
         {
-            // Title, bar and score line one under the other; the status text above the timer
+            // FMM's default touch layout: bar and score line left of the pause button. Title over them, status above the timer
             hud.SongInfoPosition = new HudPosition(17, 7);
-            hud.HealthBarPosition = new HudPosition(152, 84);
-            hud.ScorePosition = new HudPosition(110, 126);
-            hud.MissesPosition = new HudPosition(290, 126);
-            hud.AccuracyPosition = new HudPosition(420, 126);
+            hud.HealthBarPosition = new HudPosition(92, 60);
+            hud.ScorePosition = new HudPosition(50, 106);
+            hud.MissesPosition = new HudPosition(230, 106);
+            hud.AccuracyPosition = new HudPosition(360, 106);
             hud.StatusInfoPosition = new HudPosition(20, 1210);
+            hud.OpponentIconPosition = new HudPosition(42, 20);
+            hud.PlayerIconPosition = new HudPosition(458, 20);
         }
         return hud;
     }

@@ -75,7 +75,7 @@ public partial class Game1
         {
             if (onScreen.Contains(track) || track.ChartIndex < 0 || track.ChartIndex >= _level.Data.Strumlines.Count) continue;
             var ghost = new NoteRenderer(_level, track.ChartIndex, 0f, GraphicsDevice);
-            ghost.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime, track.HitWindow);
+            ghost.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime, track.HitWindow, track.Rules);
             ghost.ScoreMultiplier = track.ScoreMultiplier > 0 ? track.ScoreMultiplier : 1.0;
             ghost.SetIsPlayer(true);
             ghost.DisableBotplay = true;

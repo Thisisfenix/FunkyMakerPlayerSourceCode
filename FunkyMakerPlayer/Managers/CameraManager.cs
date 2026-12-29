@@ -140,27 +140,6 @@ public class CameraManager
     }
 
     /// <summary>
-    /// Builds a fixed matrix for objects that don't move with camera.
-    /// Uses same pixel scale as camera matrix for consistency.
-    /// </summary>
-    public Matrix BuildFixedMatrix(int screenWidth, int screenHeight, bool isLandscape, float camScale)
-    {
-        float worldW = isLandscape ? 2160f : 1920f;
-        float worldH = isLandscape ? 1920f : 2160f;
-        
-        float effectiveScale = _camScaleOverride > 0f ? _camScaleOverride : camScale;
-
-        float pixelScale = Math.Min(
-            (float)screenWidth / ((isLandscape ? CAM_W : CAM_H) * effectiveScale),
-            (float)screenHeight / ((isLandscape ? CAM_H : CAM_W) * effectiveScale));
-
-        // Pivot around world center (worldW/2, worldH/2) so fixed objects stay centered
-        return Matrix.CreateTranslation(-worldW / 2f, -worldH / 2f, 0f)
-             * Matrix.CreateScale(pixelScale, pixelScale, 1f)
-             * Matrix.CreateTranslation(screenWidth / 2f, screenHeight / 2f, 0f);
-    }
-
-    /// <summary>
     /// Gets the current effective camera scale (manual or auto).
     /// </summary>
     public float GetEffectiveScale(CameraState? camera)

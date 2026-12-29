@@ -1299,7 +1299,9 @@ Editor stage preview); `Game1` delegates to it.
 - `GetBaseW()/GetBaseH()`: landscape `2160×1920`, portrait `1920×2160`.
 - Camera `x/y` is the world-space center; `scale` is zoom relative to base.
 - `scrollFactor` on objects controls parallax; `fixed=true` objects draw in
-  screen space and ignore it.
+  screen space and ignore it. Their position is always a fraction of the screen (0.5 = middle), whatever the number:
+  world-like values such as 540 are off the screen (measured in FMM 1.12.9, 2026-12-28; there used to be a guess
+  by the first position, which also broke fixed objects that start outside 0–1).
 - **Parallax (2026-12-28, measured in the real FMM 1.12.9):** drawn position = position +
   (1 - scrollFactor) * top-left corner of the view. `FnmmSceneRenderer.DrawSceneOrdered` takes that corner from
   the camera matrix, so beat zoom, shake and world limits are included. `SpriteAnimator.Position` is the
@@ -1328,13 +1330,13 @@ Editor stage preview); `Game1` delegates to it.
   usual formulas. `linear`, `default`, `cubic`, `circ`, `bounce`, `back`, `elastic`, `slow` exist; **every other name (quad,
   sine, expo, quart, quint...) moves like `default`**. `slow` is GameMaker's *Mid Slow*: starts fast, brakes half way, speeds
   up at the end. This replaced upstream 0.5.1's formulas (its `slow` was a guess, Fast To Slow, never compared with FMM).
-  Measured: `CameraSet`, `CameraZoom`, `ObjectPositionSet`. GUI is assumed to use the same ones. The scale is kept above 0.01.
+  Measured: `CameraSet`, `CameraZoom`, `ObjectPositionSet` and `GUI` (all use the same ones). The scale is kept above 0.01.
   The exporter uses them in `CamSim.ScaleAt`; `SplitVSliceEase` maps names to the nearest FlxEase (`slow` -> linear).
 - A camera bigger than the world: the right / bottom limit wins (measured), not centred as upstream 0.5.1 does.
 - **Vertical levels** (`landscape: false`, measured 2026-12-28 with `calibv.py`): the world is 2160x1920 as always and only the
   view turns, 1080x1920 at scale 1 (`CameraState.Vertical`, `ViewWidth/Height`). Before, they were drawn with the 1920x1080 view,
   almost twice too close. Both ends of a camera move are limited at the scale of each frame. Not done: the V-Slice
-  exporter; `BuildFixedMatrix` still pivots at (960, 1080) in vertical levels (not measured).
+  exporter.
 
 ### 7.4 HUD
 
@@ -1342,8 +1344,9 @@ Editor stage preview); `Game1` delegates to it.
   apart, centred, receptors at y 173; the opponent's strumline is never drawn (hidden online too); bar 416 px wide at
   y 1122 with the score line under it. `NoteRenderer.IsVertical` (constants `VERTICAL_*`) and `HudSettings.ForLevel`, the only
   way to read the HUD positions while drawing a level: the HUD editor's are for 1280×720, so in vertical its positions are not
-  used, only visibility and sizes. Modern Input keeps its touch columns but not its layout nor its forced downscroll there.
-  `Game1.PlayingVertical` = such a level is loaded. Not measured: FMM's downscroll (mirrored here) and its touch layouts.
+  used, only visibility and sizes. Modern Input keeps its touch columns there and forces downscroll, but not its landscape layout.
+  `Game1.PlayingVertical` = such a level is loaded. Downscroll (also what Modern Input gives) is FMM's
+  default touch layout, measured: receptors at y 933, bar x 92–507 at y 60, score line at y 106, pause at the top right.
 - **Android turns upright for them** (`Game1.UpdateAndroidOrientation`; the activity is landscape otherwise). Before, they were a
   narrow strip in the middle of a landscape screen. Checked on a phone (Orbeatz,
   downscroll, ~120 fps): turns on load, back to landscape on exit.
@@ -1352,8 +1355,8 @@ Editor stage preview); `Game1` delegates to it.
 
 - `UI/GameplayHudOverlay.DrawHUD` draws the whole gameplay HUD (health bars,
   single/multiplayer stats, timer, song info, debug info, FPS, controls
-  status); `CalculateStats` computes `GameplayStats` (weighted FNF accuracy,
-  100% when nothing has been judged); `DrawScreenFlashes` draws flash events.
+  status); `CalculateStats` computes `GameplayStats` (accuracy from
+  `NoteRenderer.Accuracy`, §8.2); `DrawScreenFlashes` draws flash events.
 - `UI/HealthBar`: health value 0..1, gradient opponent/player fill with border
   and highlights, icon bobbing.
 - `HudSettings` (`Assets/data/hud_settings.json`, see §15) stores element
@@ -1564,40 +1567,44 @@ Editor stage preview); `Game1` delegates to it.
 
 ### 8.2 Judgement
 
-| Rating | Window | Score |
-|---|---|---|
-| Sick! | ±45 ms | 120 |
-| Good | ±90 ms | 69 |
-| Bad | ±135 ms | 34 |
-| Shit | ±150 ms | 17 |
-| Miss | — | −20 |
+**Measured in FMM 1.12.9 (2026-12-28; `calib11.py`–`calib13.py` of the Under Construction project).**
 
-- (fork, 2026-11-20) Points follow FunkyMaker Mobile: Sick 120, miss −20 (`NoteRenderer.SCORE_*`,
-  `MISS_PENALTY`); Good/Bad/Shit and the hold bonuses keep FNF's proportions scaled by 120/350
-  (were 350/200/100/50 and 250/150/75/25). **Every miss now costs 20**: notes that pass, ghost taps
-  with Ghost Tapping off, and holds released before 25 %. Miss-free notes (avoid / heal notes) still
-  cost nothing. Score can go negative.
+- Points = `120 × (0.150 − error) / 0.125`, at most 120: full up to ±25 ms, then a straight line down to 0 at ±150 ms.
+- **There is no Shit.** Accuracy (`NoteRenderer.Accuracy`, the only place that computes it) = sum of weights / (hits + misses):
+
+| Rating | Window | Points | Weight |
+|---|---|---|---|
+| Sick! | ±56.25 ms (75 % of the points) | 120–90 | 1 |
+| Good | ±87.5 ms (50 %) | 90–60 | 0.67 |
+| Bad | ±150 ms | 60–0 | 0.34 |
+| Miss | — | −20 | 0 |
+
+- It starts at 0 %. A hold is judged once, by its press.
+- **Holds: 150 points per second held** (`HOLD_POINTS`, added by `TickHold`), no bonus at the end: a complete one always
+  gives 150 × its length. See §8.4 for early presses.
+- **Every miss costs 20**: notes that pass and ghost taps with Ghost Tapping off. Avoid-notes cost nothing. Score can go negative.
+- **`LegacyRules`**: replays recorded before this (`ReplayTrack.Rules` = 0) are judged with the old FNF rules (45/90/135 ms, 120/69/34/17,
+  hold bonus 86/51/26/9, a finished hold = one more Sick, weights 1/0.75/0.5/0.25), so they keep their result. New ones
+  store `FmmRules`. `Shits` stays in saved attempts, replays and the online protocol, always 0 in new runs; screens show it only when > 0.
+- Scores from before and after are not comparable, and both players of a match need this version.
 - `NoteRenderer.ScoreMultiplier` (fork) multiplies every point gained or lost on that strumline
   (score kept as a double, `Score` rounds it). Used for online side balancing (§12); 1 elsewhere.
-  `MaxScoreForChart(level, chart)` = Sicks + full holds, avoid-notes excluded;
+  `MaxScoreForChart(level, chart)` = 120 per note + 150 per second of hold, avoid-notes excluded;
   `SideScoreMultiplier(level, chart)` = max(player, enemy) perfect score / this chart's (≥ 1).
 - `HIT_WINDOW = 0.150f`, early and late, is also the miss threshold (measured in FMM 1.12.9; 0.166 until 2026-12-28).
   Replays store it (`ReplayTrack.HitWindow`); those without it are judged with the old rules (0.166 and
   `ShortHoldMisses`), so they keep their result.
-- Hold bonuses: Sick 86 / Good 51 / Bad 26 / Shit 9.
-- Hold minimum completion `0.25`; hold end leniency `0.10 s`; completed hold
-  counts as a Sick, failed hold counts as a Shit.
 - `InputBuffer` default **and max** `0.010 s`; `SafeFramesTime` default **and
   max** `0.083 s` (they can only be lowered; `Settings.Load` clamps them).
   `ScrollMultiplier` is clamped to `0.25–5.0` (`<= 0` → `1.0`).
-- `GhostTapping` default `true`: empty presses don't break combo.
+- `GhostTapping` on: empty presses cost nothing. Default off (owner's setup, §10.3).
 
 ### 8.3 Health
 
 - `UI/HealthBar` constants, **measured in FMM 1.12.9** (`calib8.py`, `calib10.py`; bar 0-30, starts at 15): `HitGain` 0.7
   whatever the rating, `MissLoss` 2.5 (was 0.0475 of the bar = 1.4), `HoldGain` 2 per second while a hold is held
   (`NoteRenderer.OnHoldHeld`). Misses are not applied to avoid-notes (§8.5).
-- FMM has no ghost tapping: a press with no note is a miss. Here that is the Ghost Tapping setting (off = like FMM).
+- Ghost Tapping: FMM has the same setting (SETTINGS → GHOST TAPPING; YES in a new install). Off, a press with no note is a miss.
 - **No skin-based effects** (fork change): the old fallbacks (skin 1 → health
   0, skin 3 → +0.15, `OnDamageNoteHit`/`OnInstakillNoteHit`/`OnHealNoteHit`)
   were removed. All note effects come from `onPressEvent`/`onMissEvent` packs.
@@ -1609,14 +1616,12 @@ Editor stage preview); `Game1` delegates to it.
 
 ### 8.4 Holds
 
-- `duration > 0` creates a hold; `holdEnd = start + duration`.
-- Must hold through the body; release handling has a 100 ms end leniency (`HOLD_END_LENIENCY`) and an
-  85 ms deterministic `songTime` drop-grace (`HOLD_RELEASE_GRACE`, `_holdReleaseTime[lane]`) so brief
-  1–5 frame mobile touchscreen / multi-touch micro-drops don't immediately cancel active holds (if truly
-  released, completion progress is measured at the original release timestamp).
-- Completed hold counts as Sick and shows the hold confirm animation.
-- Let go early (FMM): never a miss, however short; no more health, and the pose ends as after a complete hold. The release
-  grace above is the Player's own (not measured in FMM).
+- `duration > 0` creates a hold; it ends at `start + duration`.
+- **Pressed early (FMM bug, kept):** the error of the press counts as time already held whatever its sign, so a hold pressed
+  0.05 s early ends 0.10 s before its note does.
+- **No release grace:** a hold let go for a single frame is over (measured). It is never a miss, however short, and it changes no
+  rating; no more health or points, and the pose ends as after a complete hold. Pressing again is a ghost tap.
+- `HOLD_BONUS_*`, `HOLD_MIN_COMPLETION`, `HOLD_END_LENIENCY` and `HOLD_RELEASE_GRACE` (85 ms) are only for `LegacyRules`.
 - `_holdDuration[lane]`, `_holdEndTime[lane]`, and `_holdReleaseTime[lane]` track active holds.
 
 ### 8.5 Autoplay and note event packs
@@ -1634,7 +1639,7 @@ Editor stage preview); `Game1` delegates to it.
   window it is not a miss (no `Misses++`, no combo break, no penalty); its `onMissEvent` still fires.
   (2026-11-20: notes that heal when pressed used to be miss-free too, but ordinary FMM notes often
   heal on press, so passed notes cost nothing; found in the first online playtest.)
-- All misses (passed note, ghost tap with Ghost Tapping off, hold released before 25 %) go through
+- All misses (passed note, ghost tap with Ghost Tapping off) go through
   `NoteRenderer.RegisterMiss`: miss count, combo break, −20 × multiplier, sound, `OnNoteMiss`, popup.
 - `NoteRenderer.Botplay` presses every note except avoid-notes (player
   strumline only).
@@ -2871,7 +2876,7 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
   `OpenSongSelect` with a song picked are gone. The server still clears a pick when the picker leaves /
   spectates or new settings disallow it (then the turn player picks again).
 - **100 % has to be earned**: players on an empty strumline used to get 100 % for doing nothing
-  (`ComputeAccuracy` returns 100 with no judged notes). Online, `Game1.MatchAccuracy` reports 0 % when
+  (accuracy was 100 % with no judged notes). Online, `Game1.MatchAccuracy` reports 0 % when
   nothing was judged; the server also sets Accuracy 0 on any `FinishMatch` with no judged notes (old
   clients). Display: accuracy shows green when it is 100 % (`MultiplayerResultsScreen.PerfectAccuracy`),
   0 misses green only with at least one hit (`NoMisses`); results screen and the round detail popup.
@@ -4424,10 +4429,8 @@ Status key: **[fixed]** resolved in the current tree; **[open]** still applies
 22. **[fixed in fork]** **FMM health scale.** FunkyMaker's max health is 30
     (= 100%). `EventProcessor` used to divide `PlayerHealth` value/minHealth by
     100; it now divides by `NoteSkins.FmmMaxHealth` (30).
-23. **[open]** **Default health behavior vs FunkyMaker.** Start health `0.5`,
-    hit `+0.023` and miss `-0.0475` (`Game1.SetupLevel`) are FNF values; it is
-    not verified whether FunkyMaker starts at half health or changes health on
-    plain hits/misses. Confirm against FMM before changing.
+23. **[fixed in fork]** **Default health behavior vs FunkyMaker.** Measured in FMM 1.12.9: starts at half, hit +0.7,
+    miss −2.5, hold +2 per second, of 30 (§8.3).
 24. **[open]** **Protocol 4 (Cloudflare Workers) untested in-game** (§12.z). Rooms were played for
     real on the protocol 3 Render server (Mirror / Teams rounds with 2–3 players are in the match
     history). The Worker is deployed and passes 44 unit tests + `scripts/e2e.mjs`, and the client

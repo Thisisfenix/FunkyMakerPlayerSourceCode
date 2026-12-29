@@ -19,27 +19,25 @@ public class NoteRenderer
     public const int   LANE_COUNT  = 4;
     public const float LANE_WIDTH  = 110f;  // Balanced spacing - not too close, not too far
 
-    // ── Hit windows (seconds) — matching FNF base game ───────────────────────
-    // Points follow FunkyMaker Mobile (fork): a Sick is worth 120 and a miss costs 20.
-    // The other ratings keep FNF's proportions (350/200/100/50 scaled by 120/350).
-    // Sick:  ±45ms   → 120 pts
-    // Good:  ±90ms   →  69 pts
-    // Bad:   ±135ms  →  34 pts
-    // Shit:  ±150ms  →  17 pts  (also the miss threshold)
-    // Miss:          → -20 pts
+    // Judging, measured in FMM 1.12.9 (Context.md §8.3). Points fall in a straight line with the timing error:
+    //   points = 120 × (0.15 - error) / 0.125, at most 120 (error up to 25 ms), 0 at ±150 ms.
+    //   Sick from 75 % of the points (±56.25 ms), Good from 50 % (±87.5 ms), Bad the rest; there is no Shit.
+    //   Miss: -20. Holds: 150 points per second held.
     /// <summary>How early / late a note can be pressed; later it is a miss (measured in FMM 1.12.9).</summary>
     public const float HIT_WINDOW  = 0.150f;
     /// <summary>The window until 2026-12-28: replays recorded with it keep it, and the old rule for short holds.</summary>
     private const float LEGACY_HIT_WINDOW = 0.166f;
-    public const float W_SICK  = 0.045f;
-    public const float W_GOOD  = 0.090f;
-    public const float W_BAD   = 0.135f;
-    // W_SHIT = HIT_WINDOW
+    public const float W_SICK  = 0.05625f;
+    public const float W_GOOD  = 0.0875f;
+    private const float FULL_POINTS_WINDOW = 0.025f;
+    private const double HOLD_POINTS = 150.0; // per second
+    // The rules until 2026-12-28 (FNF's), for the replays recorded with them (LegacyRules)
+    private const float OLD_SICK = 0.045f, OLD_GOOD = 0.090f, OLD_BAD = 0.135f;
 
     public const int SCORE_SICK = 120;
-    public const int SCORE_GOOD = 69;
-    public const int SCORE_BAD  = 34;
-    public const int SCORE_SHIT = 17;
+    private const int OLD_SCORE_GOOD = 69;
+    private const int OLD_SCORE_BAD  = 34;
+    private const int OLD_SCORE_SHIT = 17;
     public const int MISS_PENALTY = 20;
 
     private const float BASE_SPEED = 450f;  // Standard FNF scroll speed (1.0x)
@@ -72,7 +70,7 @@ public class NoteRenderer
     /// </summary>
     public static bool  Downscroll
     {
-        get => _drawDownscroll ?? (DownscrollSetting || (ModernLayout && !Game1.PlayingVertical));
+        get => _drawDownscroll ?? (DownscrollSetting || ModernLayout);
         set => DownscrollSetting = value;
     }
     /// <summary>
@@ -257,17 +255,16 @@ public class NoteRenderer
     private readonly float[] _holdDuration = new float[LANE_COUNT];  // total hold duration
     private readonly float[] _holdReleaseTime = new float[LANE_COUNT]; // song time when hold first lost input (-1 = currently held)
 
-    // Bonus score for completing a hold (awarded on release at the end)
-    // (fork) FNF's 250/150/75/25 scaled like the hit points (×120/350).
-    public const int HOLD_BONUS_SICK  = 86;
+    // LegacyRules only: bonus score for completing a hold (FNF's 250/150/75/25 ×120/350).
+    private const int HOLD_BONUS_SICK  = 86;
     private const int HOLD_BONUS_GOOD  = 51;
     private const int HOLD_BONUS_BAD   = 26;
     private const int HOLD_BONUS_SHIT  =  9;
     // Fraction of hold that must be completed to not count as a miss (0.25 = 25%)
     private const float HOLD_MIN_COMPLETION = 0.25f;
-    // Within this many seconds of the end, releasing counts as "completed"
+    // LegacyRules only: within this many seconds of the end, releasing counts as "completed"
     private const float HOLD_END_LENIENCY = 0.10f;
-    // Brief drop grace (seconds) so 1-5 frame touchscreen / multi-touch micro-drops on mobile
+    // LegacyRules only (FMM drops a hold let go for a single frame): brief drop grace (seconds) so 1-5 frame touchscreen / multi-touch micro-drops on mobile
     // don't immediately cancel an active hold note (deterministic in songTime for replays).
     private const float HOLD_RELEASE_GRACE = 0.085f;
 
@@ -352,7 +349,7 @@ public class NoteRenderer
     private float ScreenH => _rtHeight;
     private float ScreenW => _rtWidth;
     private float StrumY  => _customStrumY >= 0 ? _customStrumY
-                           : IsVertical ? (Downscroll ? ScreenH - VERTICAL_Y : VERTICAL_Y)
+                           : IsVertical ? (Downscroll ? VERTICAL_Y_DOWN : VERTICAL_Y)
                            : ModernRole == 0 ? ScreenH * MODERN_PLAYER_Y
                            : ModernRole == 1 ? ScreenH * MODERN_OPP_Y
                            : ScreenH * (Downscroll ? STRUM_Y_DOWN : STRUM_Y_UP);
@@ -372,6 +369,7 @@ public class NoteRenderer
     private const float VERTICAL_PITCH = 173.3f;  // centre to centre
     private const float VERTICAL_SCALE = 1.48f;   // arrows 148 px wide
     private const float VERTICAL_Y     = 173f;    // receptor centre from the top (upscroll)
+    private const float VERTICAL_Y_DOWN = 933f;   // the same in FMM's default touch layout (downscroll)
     private bool IsVertical => _rtHeight > _rtWidth;
 
     /// <summary>
@@ -570,7 +568,7 @@ public class NoteRenderer
     /// </summary>
     public double ScoreMultiplier { get; set; } = 1.0;
 
-    private void AddScore(int basePoints) => _scoreExact += basePoints * ScoreMultiplier;
+    private void AddScore(double basePoints) => _scoreExact += basePoints * ScoreMultiplier;
 
     /// <summary>
     /// Every kind of miss goes through here (fork): a note that passed, a ghost tap with Ghost
@@ -607,7 +605,7 @@ public class NoteRenderer
             foreach (var note in lane)
             {
                 total += SCORE_SICK;
-                if (level.Data.ToSeconds(note.Duration) > 0f) total += HOLD_BONUS_SICK;
+                total += (long)Math.Round(HOLD_POINTS * Math.Max(0f, level.Data.ToSeconds(note.Duration)));
             }
         }
         return total;
@@ -636,6 +634,22 @@ public class NoteRenderer
     public int Goods { get; private set; }
     public int Bads  { get; private set; }
     public int Shits { get; private set; }
+
+    /// <summary>
+    /// Accuracy in percent as FMM counts it: Sick 1, Good 0.67, Bad 0.34, a miss 0, and 0 % before the first note.
+    /// Replays with <see cref="LegacyRules"/> keep the old weights (1 / 0.75 / 0.5 / 0.25, 100 % at the start).
+    /// </summary>
+    public float Accuracy
+    {
+        get
+        {
+            int total = Sicks + Goods + Bads + Shits + Misses;
+            if (total <= 0) return LegacyRules ? 100f : 0f;
+            float weighted = LegacyRules ? Sicks + Goods * 0.75f + Bads * 0.5f + Shits * 0.25f
+                                         : Sicks + Goods * 0.67f + Bads * 0.34f;
+            return weighted / total * 100f;
+        }
+    }
 
     /// <summary>Highest combo of the run (rolled back with the rest on a backward timeskip).</summary>
     public int MaxCombo { get; private set; }
@@ -970,6 +984,12 @@ public class NoteRenderer
     public float? SafeFramesOverride;
     public float? HitWindowOverride;
 
+    /// <summary>
+    /// Judge as before the FMM rules (FNF windows, points and hold bonus, 85 ms of grace on holds):
+    /// replays recorded with them, so they give the result they were saved with.
+    /// </summary>
+    public bool LegacyRules { get; private set; }
+
     private float EffInputBuffer  => InputBufferOverride  ?? InputBuffer;
     private bool  EffGhostTapping => GhostTappingOverride ?? GhostTapping;
     private float EffSafeFrames   => SafeFramesOverride   ?? SafeFramesTime;
@@ -990,8 +1010,9 @@ public class NoteRenderer
     public float SongStartTime => _songStartTime;
 
     /// <summary>Plays this strumline from recorded frames with the recorded player's settings.</summary>
-    public void StartReplay(IReadOnlyList<Replay.ReplayFrame> frames, float inputBuffer, bool ghostTapping, float safeFrames, float songStartTime, float hitWindow)
+    public void StartReplay(IReadOnlyList<Replay.ReplayFrame> frames, float inputBuffer, bool ghostTapping, float safeFrames, float songStartTime, float hitWindow, int rules)
     {
+        LegacyRules = rules < Replay.ReplayTrack.FmmRules;
         HitWindowOverride = hitWindow > 0f ? hitWindow : LEGACY_HIT_WINDOW;
         ReplayInput = frames;
         InputBufferOverride = inputBuffer;
@@ -1108,7 +1129,11 @@ public class NoteRenderer
     private void TickHold(int lane, float songTime, bool held)
     {
         float now = Math.Min(songTime, _holdEndTime[lane]);
-        if (held && now > _holdTickTime[lane]) OnHoldHeld?.Invoke(now - _holdTickTime[lane]);
+        if (held && now > _holdTickTime[lane])
+        {
+            OnHoldHeld?.Invoke(now - _holdTickTime[lane]);
+            if (!LegacyRules) AddScore(HOLD_POINTS * ((double)now - _holdTickTime[lane]));
+        }
         _holdTickTime[lane] = now;
     }
 
@@ -1139,6 +1164,7 @@ public class NoteRenderer
                 // Normal/heal: press it
                 _notes[lane].RemoveAt(i);
                 AddScore(SCORE_SICK);
+                if (_isPlayer) { Sicks++; AddScore(HOLD_POINTS * Math.Max(0f, note.Duration)); }
                 Combo++;
                 ComboScale = COMBO_BOUNCE_SCALE;  // Trigger bounce animation
                 OnComboChanged?.Invoke(Combo);  // Fire combo changed event
@@ -1245,10 +1271,11 @@ public class NoteRenderer
                     _holdReleaseTime[lane] = songTime;
                 }
 
-                bool holdNaturallyEnded = songTime >= holdEnd || (!held && songTime >= holdEnd - HOLD_END_LENIENCY);
-                bool inReleaseGrace     = !held && !holdNaturallyEnded && (songTime - _holdReleaseTime[lane] < HOLD_RELEASE_GRACE);
+                bool holdNaturallyEnded = songTime >= holdEnd || (LegacyRules && !held && songTime >= holdEnd - HOLD_END_LENIENCY);
+                bool inReleaseGrace     = LegacyRules && !held && !holdNaturallyEnded && (songTime - _holdReleaseTime[lane] < HOLD_RELEASE_GRACE);
                 bool releasedEarly      = !held && !holdNaturallyEnded && !inReleaseGrace;
-                TickHold(lane, songTime, held);
+                // The frame that sees the release still counts up to it, so live play and replays add the same
+                TickHold(lane, songTime, LegacyRules ? held : true);
 
                 if (held || holdNaturallyEnded || inReleaseGrace)
                 {
@@ -1258,12 +1285,13 @@ public class NoteRenderer
 
                     if (holdNaturallyEnded)
                     {
-                        // Completed! Award bonus based on initial hit quality
-                        int bonus = HoldBonus(_holdHitDist[lane]);
-                        AddScore(bonus);
-                        // Fire Sick judgement for completing the hold
-                        Sicks++;  // Count completed hold as Sick!
-                        OnJudgement?.Invoke("Sick!");
+                        if (LegacyRules)
+                        {
+                            // Bonus based on the initial hit, and one more Sick
+                            AddScore(HoldBonus(_holdHitDist[lane]));
+                            Sicks++;
+                            OnJudgement?.Invoke("Sick!");
+                        }
                         _holdEndTime[lane]     = -1f;
                         _holdHitDist[lane]     = -1f;
                         _holdStart[lane]       = -1f;
@@ -1288,7 +1316,7 @@ public class NoteRenderer
                         Shits++;  // Count failed hold as Shit
                         RegisterMiss(lane, "Shit");
                     }
-                    else
+                    else if (LegacyRules)
                     {
                         // Partial hold — downgrade judgement one level, no bonus
                         string degraded = DegradeJudgement(GetJudgement(_holdHitDist[lane]));
@@ -1355,8 +1383,7 @@ public class NoteRenderer
                 // Press the note and fire onPressEvent — level handles effects via action_packs.
                 // Fallback: if no onPressEvent, apply default mechanic based on skin type.
                 if (HitErrors.Count < 50000) HitErrors.Add(songTime - best.Start);
-                int scoreGain = RateScore(bestDist);
-                AddScore(scoreGain);
+                AddScore(RateScore(bestDist));
                 Combo++;
                 ComboScale = COMBO_BOUNCE_SCALE;  // Trigger bounce animation
                 OnComboChanged?.Invoke(Combo);  // Fire combo changed event
@@ -1372,10 +1399,15 @@ public class NoteRenderer
                 }
                 
                 // Splash only on a Sick!
-                if (scoreGain >= SCORE_SICK)
+                if (judgement == "Sick!")
                     TriggerSplash(lane);
                 
-                float holdEnd = best.Duration > 0 ? best.Start + best.Duration : -1f;
+                // FMM counts a hold from its note, but adds the error of the press whatever its sign: a hold pressed
+                // early starts with that much already done and ends as much before its time (measured).
+                float holdEnd = best.Duration <= 0 ? -1f
+                    : LegacyRules || songTime >= best.Start ? best.Start + best.Duration
+                    : Math.Max(songTime, songTime + best.Duration - bestDist);
+                if (best.Duration > 0 && !LegacyRules) AddScore(HOLD_POINTS * Math.Min(bestDist, best.Duration));
                 LastHitNoteTime = best.Start;
                 OnNoteHit?.Invoke(lane, holdEnd);
                 OnJudgement?.Invoke(judgement);
@@ -1470,9 +1502,9 @@ public class NoteRenderer
     /// <summary>Bonus score for completing a hold, based on initial hit quality.</summary>
     private static int HoldBonus(float hitDist)
     {
-        if (hitDist < W_SICK) return HOLD_BONUS_SICK;
-        if (hitDist < W_GOOD) return HOLD_BONUS_GOOD;
-        if (hitDist < W_BAD)  return HOLD_BONUS_BAD;
+        if (hitDist < OLD_SICK) return HOLD_BONUS_SICK;
+        if (hitDist < OLD_GOOD) return HOLD_BONUS_GOOD;
+        if (hitDist < OLD_BAD)  return HOLD_BONUS_BAD;
         return HOLD_BONUS_SHIT;
     }
 
@@ -2260,19 +2292,21 @@ public class NoteRenderer
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
-    private static int RateScore(float dist)
+    private double RateScore(float dist)
     {
-        if (dist < W_SICK) return SCORE_SICK;
-        if (dist < W_GOOD) return SCORE_GOOD;
-        if (dist < W_BAD)  return SCORE_BAD;
-        return SCORE_SHIT;
+        if (!LegacyRules)
+            return SCORE_SICK * Math.Clamp((HIT_WINDOW - (double)dist) / (HIT_WINDOW - FULL_POINTS_WINDOW), 0.0, 1.0);
+        if (dist < OLD_SICK) return SCORE_SICK;
+        if (dist < OLD_GOOD) return OLD_SCORE_GOOD;
+        if (dist < OLD_BAD)  return OLD_SCORE_BAD;
+        return OLD_SCORE_SHIT;
     }
 
-    private static string GetJudgement(float dist)
+    private string GetJudgement(float dist)
     {
-        if (dist < W_SICK) return "Sick!";
-        if (dist < W_GOOD) return "Good";
-        if (dist < W_BAD)  return "Bad";
+        if (dist <= (LegacyRules ? OLD_SICK : W_SICK)) return "Sick!";
+        if (dist <= (LegacyRules ? OLD_GOOD : W_GOOD)) return "Good";
+        if (!LegacyRules || dist < OLD_BAD) return "Bad";
         return "Shit";
     }
 

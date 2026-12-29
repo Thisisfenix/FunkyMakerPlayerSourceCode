@@ -324,11 +324,12 @@ public class TouchControls
         if (_screenHeight > _screenWidth)
         {
             // Upright (vertical levels, 9:16): in the black band over the picture; on screens without one,
-            // under the arrows / health bar
+            // under the arrows (upscroll) or beside the health bar, as in FMM (downscroll)
             pauseButtonSize = (int)(_screenWidth * 0.15f);
             xOffset = (int)(_screenWidth * 0.03f);
             int band = (_screenHeight - _screenWidth * 16 / 9) / 2;
-            pauseMargin = band >= pauseButtonSize ? (band - pauseButtonSize) / 2 : (int)(_screenHeight * 0.21f);
+            pauseMargin = band >= pauseButtonSize ? (band - pauseButtonSize) / 2
+                : NoteRenderer.Downscroll ? band + (int)(_screenWidth * 0.0375f) : (int)(_screenHeight * 0.21f);
         }
         
         _pauseButton = new VirtualButton
