@@ -1206,8 +1206,12 @@ public partial class Game1 : Game
         bool windowActive = ComputeWindowActive();
 
 #if ANDROID
+        UpdateAndroidOrientation();
         // Never leave the window untouchable (see AndroidTouchGuardReady).
         if (_touchGuardFrames >= 0 && _loadState != LoadState.Finalizing) ReleaseAndroidTouchGuard();
+        // The level was dropped while its textures were still uploading (opponent left, another load).
+        if (_texturePreloadLevel != null && (_loadState != LoadState.Finalizing || !ReferenceEquals(_pendingLevel, _texturePreloadLevel)))
+            CancelTexturePreload();
 
         // Sync touch mode & screen bounds BEFORE polling TouchPanel.GetState() so gameplay hitboxes
         // match the live touch coordinate space and are already active during countdown.
@@ -2287,7 +2291,7 @@ public partial class Game1 : Game
                     HandleSetupLevelFailure(loadEx);
                     ReleaseAndroidTouchGuard();
                 }
-                else if (_pendingLevel != null && AndroidTouchGuardReady())
+                else if (_pendingLevel != null && PendingTexturesReady() && AndroidTouchGuardReady())
                 {
                     // Regular FNMM level
                     _level        = _pendingLevel;
@@ -3745,6 +3749,9 @@ public partial class Game1 : Game
     }
 
 
+    /// <summary>A vertical level (<c>landscape: false</c>) is loaded: 720×1280 picture and its own HUD layout.</summary>
+    public static bool PlayingVertical => Instance?._level?.Scene.Landscape == false;
+
     private float GetBaseW() => _level?.Scene.Landscape == true ? 2160f : 1920f;
     private float GetBaseH() => _level?.Scene.Landscape == true ? 1920f : 2160f;
 
@@ -3990,7 +3997,8 @@ public partial class Game1 : Game
             // Opponent strumline (1): use multiplayer ghost/visibility settings when in multiplayer
             else if (i == 1)
             {
-                _noteRenderers[i].Alpha = GetOpponentStrumlineAlpha() * GuiArrowsAlpha(i);
+                // Vertical levels: never drawn, like in Funky Maker Mobile (there is no room for it)
+                _noteRenderers[i].Alpha = PlayingVertical ? 0f : GetOpponentStrumlineAlpha() * GuiArrowsAlpha(i);
             }
             // Player strumline (0): respect HidePlayerStrumline setting in single-player
             else if (i == 0 && NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch)

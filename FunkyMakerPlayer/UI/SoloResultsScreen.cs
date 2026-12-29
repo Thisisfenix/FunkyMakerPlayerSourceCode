@@ -383,6 +383,12 @@ public sealed class SoloResultsScreen
             list.Add((Choice.Delete, _deleteArmed > 0f ? "CONFIRM DELETE?" : "DELETE ATTEMPT", Worse));
         float bw = 210f * u;
         float bx = sw / 2f - (list.Count * bw + (list.Count - 1) * 12f * u) / 2f;
+        float minX = back.Right + 12f * u; // narrow (vertical) screens: next to BACK instead of over it
+        if (bx < minX && list.Count > 0)
+        {
+            bx = minX;
+            bw = Math.Min(bw, (sw - 16f * u - minX - (list.Count - 1) * 12f * u) / list.Count);
+        }
         foreach (var (c, label, col) in list)
         {
             DrawButton(sb, font, c, new Rectangle((int)bx, (int)by, (int)bw, (int)bh), label, col, a);

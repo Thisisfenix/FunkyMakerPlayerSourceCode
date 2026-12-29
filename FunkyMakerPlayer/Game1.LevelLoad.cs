@@ -308,6 +308,56 @@ public partial class Game1
         if (freed > 0) Console.WriteLine($"[Cache] Freed {freed} textures of the previous level");
     }
 
+    // ── Texture upload spread over frames (fork, Android) ───────────────────
+    // Uploading a big level's textures in one frame blocked the UI thread for 10+ s. The touch guard keeps
+    // taps out, but keys (volume, back) still arrive and nothing can stop those; one waiting 5-10 s is an
+    // ANR. Android then shows the dialog again every 5-10 s after "Wait", even with the game running fine.
+    private IEnumerator<bool>? _texturePreload;
+    private FnmmLevel? _texturePreloadLevel;
+    private Dictionary<string, List<Texture2D>>? _preloadedTextures;
+
+    /// <summary>Uploads a slice of the pending level's textures; true once they are all ready for SetupLevel.</summary>
+    private bool StepTexturePreload(FnmmLevel level)
+    {
+        if (_texturePreload == null)
+        {
+            if (ReferenceEquals(_texturePreloadLevel, level)) return true;
+            _texturePreloadLevel = level;
+            _preloadedTextures = new Dictionary<string, List<Texture2D>>(StringComparer.OrdinalIgnoreCase);
+            _spriteTextureCache ??= new Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>>();
+            _texturePreload = FnmmSceneRenderer.LoadLevelTexturesInSteps(
+                GraphicsDevice, level, GetGpuMaxTextureSize(), _spriteTextureCache,
+                (progress, step) =>
+                {
+                    if (_loadingScreen == null) return;
+                    _loadingScreen.LoadingProgress = progress;
+                    _loadingScreen.CurrentStep = step;
+                },
+                releaseSourceBytes: !_playtestingFromEditor, _preloadedTextures);
+        }
+        if (_texturePreload.MoveNext()) return false;
+        _texturePreload.Dispose();
+        _texturePreload = null;
+        return true;
+    }
+
+    private void CancelTexturePreload()
+    {
+        try { _texturePreload?.Dispose(); } // stops its workers; finished sprites are in _spriteTextureCache
+        catch (Exception ex) { Console.WriteLine($"[Scene] Texture preload cancel failed: {ex.Message}"); }
+        _texturePreload = null;
+        _texturePreloadLevel = null;
+        _preloadedTextures = null;
+    }
+
+    /// <summary>The textures <see cref="StepTexturePreload"/> uploaded for this level, once (null: load them now).</summary>
+    private Dictionary<string, List<Texture2D>>? TakePreloadedTextures(FnmmLevel level)
+    {
+        var textures = _texturePreload == null && ReferenceEquals(_texturePreloadLevel, level) ? _preloadedTextures : null;
+        CancelTexturePreload();
+        return textures;
+    }
+
     private void SetupLevel()
     {
         if (_level == null) return;
@@ -390,7 +440,7 @@ public partial class Game1
         bool releaseRawSpriteBytes = !Environment.Is64BitProcess && _isMultiplayerMatch;
 #endif
 
-        var texCache = FnmmSceneRenderer.LoadLevelTextures(
+        var texCache = TakePreloadedTextures(_level) ?? FnmmSceneRenderer.LoadLevelTextures(
             GraphicsDevice,
             _level,
             maxTexSize,
@@ -782,7 +832,7 @@ public partial class Game1
             _noteRenderers[myStrumlineIndex].OnJudgement = j => 
             {
                 // Add judgement popup using overlay
-                var hud = HudSettings.Instance;
+                var hud = HudSettings.Instance.ForLevel(false, _rtHeight);
                 if (_judgementOverlay != null && ShowCombo && hud.MasterHudVisible && hud.JudgementVisible && !EventHidesHud)
                 {
                     _judgementOverlay.AddJudgement(j, new Point(hud.JudgementPosition.X, hud.JudgementPosition.Y), hud.JudgementScale);
@@ -799,7 +849,7 @@ public partial class Game1
                 if (_judgementOverlay == null) return;  // Safety check
                 
                 // Show combo using overlay
-                var hud = HudSettings.Instance;
+                var hud = HudSettings.Instance.ForLevel(false, _rtHeight);
                 if (ShowCombo && hud.MasterHudVisible && hud.ComboVisible && !EventHidesHud)
                 {
                     _judgementOverlay.ShowCombo(newCombo, new Point(hud.ComboPosition.X, hud.ComboPosition.Y), hud.ComboScale);

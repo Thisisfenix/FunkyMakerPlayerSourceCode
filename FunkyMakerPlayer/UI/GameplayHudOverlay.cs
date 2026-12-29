@@ -116,9 +116,7 @@ public static class GameplayHudOverlay
         // only halves the strumline opacity (Game1.SoftHudEvents); Freeplay enemy mode does the same.
         if (events?.HudVisible == false && !isMultiplayerMatch && !softHudEvents) return;
 
-        var hudSettings = NoteRenderer.Downscroll
-            ? HudSettings.Instance.GetDownscrollAdjusted(sh)
-            : HudSettings.Instance;
+        var hudSettings = HudSettings.Instance.ForLevel(NoteRenderer.Downscroll, sh);
 
         // Master HUD toggle: if disabled by the user, hide the entire gameplay HUD at once
         if (!hudSettings.MasterHudVisible)

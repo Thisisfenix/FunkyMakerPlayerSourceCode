@@ -210,6 +210,7 @@ Notes:
 │   ├── FnmmModels.cs            canonical FNMM JSON schema + FnmmLevel
 │   ├── FnmmLoader.cs            ZIP/RAR/folder loading, nested/flat layout,
 │   │                            inner-archive + SharpCompress fallback
+│   ├── sixlabors.lic           ImageSharp Community licence, scoped to this AssemblyName (§18 item 25)
 │   ├── FnmmSceneRenderer.cs     shared texture loader, animator factory and
 │   │                            ordered scene drawer (gameplay + Chart Editor
 │   │                            stage preview)
@@ -435,7 +436,7 @@ Read `FunkyMakerPlayer/FunkyMakerPlayer.csproj` before changing build behavior.
 | `NVorbis` | 0.10.5 | all |
 | `Obfuscar` | 2.2.50 | all (`PrivateAssets=all`; not auto-run) |
 | `SharpCompress` | 0.48.1 (upstream 2026-11-19; API `ArchiveFactory.OpenArchive`) | all |
-| `SixLabors.ImageSharp` | 3.1.12 | all |
+| `SixLabors.ImageSharp` | 3.2.1 (needs `sixlabors.lic`, see §18 item 25) | all |
 | `DiscordRichPresence` | 1.2.1.24 | non-Android |
 | `FontStashSharp.MonoGame` | 1.3.7 | all |
 | `Xamarin.AndroidX.DocumentFile` | 1.0.1.14 | Android |
@@ -1336,6 +1337,18 @@ Editor stage preview); `Game1` delegates to it.
   exporter; `BuildFixedMatrix` still pivots at (960, 1080) in vertical levels (not measured).
 
 ### 7.4 HUD
+
+- **Vertical levels (2026-12-28, measured in FMM 1.12.9 at 720×1280):** only the player's arrows, 148 px wide, 173.3 px
+  apart, centred, receptors at y 173; the opponent's strumline is never drawn (hidden online too); bar 416 px wide at
+  y 1122 with the score line under it. `NoteRenderer.IsVertical` (constants `VERTICAL_*`) and `HudSettings.ForLevel`, the only
+  way to read the HUD positions while drawing a level: the HUD editor's are for 1280×720, so in vertical its positions are not
+  used, only visibility and sizes. Modern Input keeps its touch columns but not its layout nor its forced downscroll there.
+  `Game1.PlayingVertical` = such a level is loaded. Not measured: FMM's downscroll (mirrored here) and its touch layouts.
+- **Android turns upright for them** (`Game1.UpdateAndroidOrientation`; the activity is landscape otherwise). Before, they were a
+  narrow strip in the middle of a landscape screen. Checked on a phone (Orbeatz,
+  downscroll, ~120 fps): turns on load, back to landscape on exit.
+- **Touch pause button upright** (`TouchControls.InitializePauseButton`): smaller, in the black band over the picture; its landscape
+  size covered the health bar. Vertical downscroll stacks title, bar and score line at the top (`HudSettings.ForLevel`).
 
 - `UI/GameplayHudOverlay.DrawHUD` draws the whole gameplay HUD (health bars,
   single/multiplayer stats, timer, song info, debug info, FPS, controls
@@ -2601,11 +2614,22 @@ CameraSet events; no return events. This editor builds all of it from **areas**.
 - **Characters** (`PlaceChar`): V-Slice has one scale per character and no flipY. Stretched, flipped or tiny ones get
   `sMulX/sMulY/flipX/flipY` from the script (`move` / `swapChar`). flipX is relative to the exported direction. Extra
   characters are filed as `fmm:<name>` in `Stage.characters`, so two with the same sprite do not clash.
+- **Rival on strumline 2 (fixed 2026-12-28):** all CPU strumlines become the opponent's lane, but V-Slice only makes
+  bf / dad sing. The object in the gf slot is now a singer of `strumTargets` like the extra ones; before, a level whose
+  rival is on strumline 2 (Under Construction) had a mute rival.
+- **Animation offsets of props and fixed sprites (fixed 2026-12-28):** characters have theirs in the JSON; for the rest,
+  the written position includes the offset of the first animation and `SwapPropInfo.AnimOffsets` has the difference of
+  the others (atlas pixels, plus the mirrored value). The script applies it: `placeFixedSprite` moves the sprite,
+  `placeProp` uses `offset`, so tweens keep x / y. Before, a scene cut in moving pieces was drawn scattered. The
+  per-frame part only goes through **visible** sprites (`refreshLive`, `visDirty`): anything new that changes `visible`
+  must set `visDirty`.
+- The week is written with `visible: false`, so the song is in Freeplay only, not in Story Mode.
 - `applyStartState()` (countdown and retry) applies the instant events of time 0 and places the camera, so the countdown
   does not show the wrong scene. Hazard notes: `lowPriority`, and V-Slice's botplay (which hits everything) dodges them.
 - Checked 2026-12-21: 15 real levels exported and validated (JSON, assets, order, audio); Liice, Heart, remtalago, Its a
-  me and Overhead erect run in V-Slice 0.8.4 with botplay, some with a restart. Not checked: a whole song by hand,
-  V-Slice on mobile, 0.8.5 or later (only the source was read).
+  me and Overhead erect run in V-Slice 0.8.4 with botplay, some with a restart. Checked 2026-12-28:
+  Under Construction (lite) runs whole, played by hand in practice mode, in V-Slice 0.9 Feature Preview #5 (118-150 fps); that
+  build logs many harmless "There is no TEXT asset ID" lines for the old asset layout. Not checked: V-Slice on mobile, the stable 0.8.5+.
 - Memory: `.FML` pages go through an LRU of 4 decoded pages (`FmlPageCache`); frames are trimmed losslessly
   and packed over several atlas pages when needed.
 
@@ -3315,6 +3339,7 @@ old clients never see a vote window (the vote then closes after 30 s and counts 
   behind it; wheel / drag / swipe scrolls, click or LEFT/RIGHT expands one. ESC/ENTER back; RETRY and
   WATCH REPLAY are buttons only (the R / W / Delete / A-D keys were removed). Text sizes are in units of a 40 px line (`_k`), whatever
   the font size.
+  On narrow / vertical screens the right-hand buttons start after BACK and shrink (2026-12-28); they used to cover it.
 - Timing data: `NoteRenderer.HitErrors` (signed song-time error per note hit, at `NoteTime`, so the
   audio offset applies), converted to real ms / rate. Attempts store `HitErrorMs`, `UnstableRate` and
   `ChartNotes` (the histogram only exists for the run just played). A watched replay is matched to
@@ -3423,10 +3448,15 @@ old clients never see a vote window (the vote then closes after 30 s and counts 
   runs and `ReleaseAndroidTouchGuard` clears it (also cleared every frame once not finalizing). Don't set
   `RenderOnUIThread = false`: `TouchPanelState` has no locking, touches would race the game thread.
   Other long synchronous frames can still trigger an ANR if tapped during them.
-  **Open (2026-11-20):** one player gets the popup every ~5 s from the online loading screen through the
-  whole level while the game runs smoothly. A smooth game means the UI thread isn't blocked (the game
-  runs on it), so this is an input event never being finished, not a slow frame; cause not found yet
-  (no device/logcat). The per-frame "LoadingScreen Phase=Ready" log of that screen was removed.
+  **Cause and fix (2026-12-28, measured on a Galaxy A36, Android 17):** the guard stops taps but NOT keys. A
+  volume / back key pressed during the texture upload waits for the UI thread, and after 10 s (5 s on stock Android)
+  it is an ANR. The dialog is drawn when the app has already recovered, and "Wait" brings it back every 10 s without
+  any new block: that is the popup through a whole level that was open since 2026-11-20. It cannot be cancelled from
+  the app, only avoided. So on Android the textures of a level are now loaded **in steps of about 40 ms, one per
+  frame**, before the finalize: `FnmmSceneRenderer.LoadLevelTexturesInSteps` (iterator) driven by
+  `Game1.StepTexturePreload` / `PendingTexturesReady`; `SetupLevel` takes the result with `TakePreloadedTextures` and
+  loads them itself if there is none (desktop always does). `CancelTexturePreload` frees them if the level is dropped.
+  Same load time (9.9 s on the test level); what is left blocked at the end is about 2.7 s.
 - Updates: Release builds check GitHub on startup and show a native
   "Update Available" dialog whose Download button opens
   `https://github.com/Thisisfenix/thisisfenix.github.io/releases/latest`.
@@ -4405,8 +4435,11 @@ Status key: **[fixed]** resolved in the current tree; **[open]** still applies
     list, big level lists (fragmentation), chunked uploads + downloads (FNF, osu! `.osz`, chartonly),
     a full match, results, leaderboard / RECENT MATCHES and replays (use `FUNKYMAKER_MP_PROFILE` for
     a second window). The client changes live on branch `cloudflare-workers` until merged.
-25. **[open]** **Package advisories (pre-existing):** `SixLabors.ImageSharp` 3.1.12 (moderate +
-    high) is flagged by NuGet at build time (`SharpCompress` 0.39.0 was too; upstream bumped it to 0.48.1).
+25. **ImageSharp licence:** since 3.2.0, Release builds fail without a valid Six Labors key (Debug only warns). The project
+    uses a free Community key, `FunkyMakerPlayer/sixlabors.lic`: it only covers the assembly name `FunkyMakerPlayer`
+    (renaming the assembly breaks Release), may be committed, and expires on 2028-03-28. Renew at licensing.sixlabors.com
+    during the last 90 days, with the same email. 3.2.1 fixes the advisories 3.1.12 had; decoding is identical
+    (283 level images compared).
 
 ---
 

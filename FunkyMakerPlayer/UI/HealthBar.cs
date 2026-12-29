@@ -117,9 +117,7 @@ public class HealthBar
         if (Alpha <= 0.001f) return;
 
         // Get HUD settings (adjust for downscroll if needed)
-        var hudSettings = downscroll 
-            ? HudSettings.Instance.GetDownscrollAdjusted(screenHeight) 
-            : HudSettings.Instance;
+        var hudSettings = HudSettings.Instance.ForLevel(downscroll, screenHeight);
         
         // FNF-style health bar dimensions
         int totalBarW = hudSettings.HealthBarSize.X;

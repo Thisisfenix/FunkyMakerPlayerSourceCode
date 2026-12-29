@@ -72,7 +72,7 @@ public class NoteRenderer
     /// </summary>
     public static bool  Downscroll
     {
-        get => _drawDownscroll ?? (DownscrollSetting || ModernLayout);
+        get => _drawDownscroll ?? (DownscrollSetting || (ModernLayout && !Game1.PlayingVertical));
         set => DownscrollSetting = value;
     }
     /// <summary>
@@ -352,6 +352,7 @@ public class NoteRenderer
     private float ScreenH => _rtHeight;
     private float ScreenW => _rtWidth;
     private float StrumY  => _customStrumY >= 0 ? _customStrumY
+                           : IsVertical ? (Downscroll ? ScreenH - VERTICAL_Y : VERTICAL_Y)
                            : ModernRole == 0 ? ScreenH * MODERN_PLAYER_Y
                            : ModernRole == 1 ? ScreenH * MODERN_OPP_Y
                            : ScreenH * (Downscroll ? STRUM_Y_DOWN : STRUM_Y_UP);
@@ -366,6 +367,13 @@ public class NoteRenderer
     private const float MODERN_OPP_PITCH    = 0.56f;
     private const float MODERN_OPP_LEFT     = 48f;    // left edge of the opponent's arrows (1280 px)
 
+    // ── Vertical levels (measured in Funky Maker Mobile 1.12.9 at 720×1280): only the player's
+    // arrows, centred over the whole width; the opponent's are never drawn. ──
+    private const float VERTICAL_PITCH = 173.3f;  // centre to centre
+    private const float VERTICAL_SCALE = 1.48f;   // arrows 148 px wide
+    private const float VERTICAL_Y     = 173f;    // receptor centre from the top (upscroll)
+    private bool IsVertical => _rtHeight > _rtWidth;
+
     /// <summary>
     /// Middlescroll as it applies now: the Modern layout places the arrows itself, so the saved
     /// <see cref="Midlescroll"/> is kept (it comes back when Modern Input is turned off) but not used.
@@ -373,12 +381,12 @@ public class NoteRenderer
     public static bool MidlescrollActive => Midlescroll && !ModernLayout;
 
     /// <summary>Modern layout role: 0 = player, 1 = opponent, -1 = normal placement.</summary>
-    private int ModernRole => ModernLayout ? HudRole : -1;
+    private int ModernRole => ModernLayout && !IsVertical ? HudRole : -1;
 
     /// <summary>This strumline's scroll direction (the Modern layout's opponent always scrolls up).</summary>
     private bool OwnDownscroll => ModernRole == 1 ? false : Downscroll;
     // Scale factor relative to base 1280×720
-    private float ScaleX  => ScreenW / 1280f;
+    private float ScaleX  => IsVertical ? VERTICAL_SCALE : ScreenW / 1280f;
     private float ScaleY  => ScreenH / 720f;
     // Effective scroll speed including visual multiplier and screen scale
     // × NoteScale: smaller strumlines (stage ones) scroll proportionally slower, so notes take the
@@ -410,7 +418,7 @@ public class NoteRenderer
     {
         get
         {
-            if (ModernRole >= 0) return Vector2.Zero;  // fixed Modern layout
+            if (ModernRole >= 0 || IsVertical) return Vector2.Zero;  // fixed layouts
             var hud = HudSettings.Instance;
             var o = HudRole == 0 ? hud.PlayerStrumlineOffset : HudRole == 1 ? hud.OpponentStrumlineOffset : null;
             return o == null ? Vector2.Zero : new Vector2(o.X * ScaleX, o.Y * ScaleY);
@@ -426,6 +434,7 @@ public class NoteRenderer
             if (ModernRole == 1) return MODERN_OPP_SCALE;
             var hud = HudSettings.Instance;
             float s = HudRole == 0 ? hud.PlayerStrumlineScale : HudRole == 1 ? hud.OpponentStrumlineScale : 1f;
+            if (IsVertical) s = Math.Min(s, 1f); // no room to grow
             return s > 0f ? s : 1f;
         }
     }
@@ -437,6 +446,8 @@ public class NoteRenderer
     /// </summary>
     private float LaneLeftX(int lane, float sx0, float laneW, float hudOffsetX)
     {
+        if (IsVertical && HudRole >= 0)
+            return ScreenW / 2f + (lane - 1.5f) * VERTICAL_PITCH - laneW / 2f;
         if (ModernRole == 0)
         {
             // Centred, two pairs with a gap between down and up (arrows spaced wider than they are)
@@ -511,7 +522,7 @@ public class NoteRenderer
         float hudOffsetX = HudOffsetPx.X;
         for (int lane = 0; lane < LANE_COUNT && lane < centers.Length; lane++)
             centers[lane] = LaneLeftX(lane, sx0, laneW, hudOffsetX) + laneW / 2f;
-        return ModernRole == 0 ? LANE_WIDTH * sx0 * MODERN_PLAYER_PITCH : laneW;
+        return IsVertical ? VERTICAL_PITCH : ModernRole == 0 ? LANE_WIDTH * sx0 * MODERN_PLAYER_PITCH : laneW;
     }
 
     /// <summary>No beat-synced arrow effects (bounces, hold pulse) on this strumline (stage strumlines).</summary>

@@ -320,6 +320,16 @@ public class TouchControls
         // Mover el botón más hacia la derecha: solo un pequeño margen desde el borde
         // Reducido de hitboxWidth completo a solo la mitad para moverlo más a la derecha
         int xOffset = pauseMargin * 2;  // Solo un pequeño offset desde el borde derecho
+
+        if (_screenHeight > _screenWidth)
+        {
+            // Upright (vertical levels, 9:16): in the black band over the picture; on screens without one,
+            // under the arrows / health bar
+            pauseButtonSize = (int)(_screenWidth * 0.15f);
+            xOffset = (int)(_screenWidth * 0.03f);
+            int band = (_screenHeight - _screenWidth * 16 / 9) / 2;
+            pauseMargin = band >= pauseButtonSize ? (band - pauseButtonSize) / 2 : (int)(_screenHeight * 0.21f);
+        }
         
         _pauseButton = new VirtualButton
         {

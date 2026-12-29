@@ -118,24 +118,53 @@ public static class FnmmSceneRenderer
         Action? onRenderTick = null,
         bool releaseSourceBytes = false)
     {
-        // .FML levels: sprites still coming from the atlas are drawn straight from its pages (below);
-        // everything else (current-format levels, a custom character added to an .FML level) as before.
         var fml = level.Fml;
-        HashSet<string>? atlasSprites = null;
-        if (fml != null)
-        {
-            atlasSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (name, (_, frames)) in level.Sprites)
-                if (fml.Owns(name, frames)) atlasSprites.Add(name);
-            if (atlasSprites.Count == 0) atlasSprites = null;
-        }
-
+        var atlasSprites = FmlAtlasSprites(level);
         var texCache = LoadLevelTexturesCore(gd, level, maxTexSize, persistentCache, onProgress, onRenderTick,
             releaseSourceBytes, atlasSprites);
         if (atlasSprites != null)
-            LoadFmlAtlasTextures(gd, level, fml!, atlasSprites, maxTexSize, persistentCache, onProgress, onRenderTick, texCache);
+            foreach (bool _ in LoadFmlAtlasTexturesSteps(gd, level, fml!, atlasSprites, maxTexSize, persistentCache, onProgress, onRenderTick, texCache)) { }
         return texCache;
     }
+
+    /// <summary>.FML levels: the sprites still coming from the atlas, drawn straight from its pages; everything
+    /// else (current-format levels, a custom character added to an .FML level) loads as before. Null = none.</summary>
+    private static HashSet<string>? FmlAtlasSprites(FnmmLevel level)
+    {
+        if (level.Fml is not { } fml) return null;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, (_, frames)) in level.Sprites)
+            if (fml.Owns(name, frames)) names.Add(name);
+        return names.Count == 0 ? null : names;
+    }
+
+    /// <summary>
+    /// <see cref="LoadLevelTextures"/> spread over several frames (fork, Android): each MoveNext uploads for about
+    /// <see cref="STEP_MS"/> ms and returns, so the UI thread keeps answering input. <paramref name="texCache"/> is
+    /// complete once MoveNext returns false. Dispose it to give up halfway (the workers are stopped).
+    /// </summary>
+    public static IEnumerator<bool> LoadLevelTexturesInSteps(
+        GraphicsDevice gd,
+        FnmmLevel level,
+        int maxTexSize,
+        Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>>? persistentCache,
+        Action<float, string>? onProgress,
+        bool releaseSourceBytes,
+        Dictionary<string, List<Texture2D>> texCache)
+    {
+        var atlasSprites = FmlAtlasSprites(level);
+        IEnumerable<bool>? steps = null;
+        var core = LoadLevelTexturesCore(gd, level, maxTexSize, persistentCache, onProgress, null,
+            releaseSourceBytes, atlasSprites, s => steps = s);
+        if (steps != null)
+            foreach (bool _ in steps) yield return true;
+        foreach (var (name, textures) in core) texCache[name] = textures;
+        if (atlasSprites != null)
+            foreach (bool _ in LoadFmlAtlasTexturesSteps(gd, level, level.Fml!, atlasSprites, maxTexSize, persistentCache, onProgress, null, texCache))
+                yield return true;
+    }
+
+    private const int STEP_MS = 40;
 
     private static Dictionary<string, List<Texture2D>> LoadLevelTexturesCore(
         GraphicsDevice gd,
@@ -145,7 +174,8 @@ public static class FnmmSceneRenderer
         Action<float, string>? onProgress,
         Action? onRenderTick,
         bool releaseSourceBytes,
-        HashSet<string>? skip)
+        HashSet<string>? skip,
+        Action<IEnumerable<bool>>? deferSteps = null) // set: hand over the parallel upload instead of running it
     {
         LastFailedTextures = 0;
         LastTextureError = null;
@@ -258,10 +288,14 @@ public static class FnmmSceneRenderer
 #if !BLAZORGL
         if (Environment.ProcessorCount > 1 && level.Sprites.Count > 1)
         {
-            return LoadLevelTexturesParallel(
+            var steps = LoadLevelTexturesParallel(
                 gd, level, maxTexSize, persistentCache, onProgress, onRenderTick, releaseSourceBytes,
                 spriteUsage, levelVramBudget, stripVramBudget, minAdaptiveScale, gcCompactThreshold,
-                hasLevelBudget, packLosslessUnderBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes, skip);
+                hasLevelBudget, packLosslessUnderBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes, skip,
+                texCache, stepped: deferSteps != null);
+            if (deferSteps != null) deferSteps(steps);
+            else foreach (bool _ in steps) { }
+            return texCache;
         }
 #endif
 
@@ -645,7 +679,7 @@ public static class FnmmSceneRenderer
     /// Pages bigger than the GPU allows, or a level over the VRAM budget (phones), are scaled down as a
     /// whole and drawn back at full size through <see cref="SpriteAnimData.DownscaleCompensation"/>.
     /// </summary>
-    private static void LoadFmlAtlasTextures(
+    private static IEnumerable<bool> LoadFmlAtlasTexturesSteps( // yields after every batch of pages
         GraphicsDevice gd,
         FnmmLevel level,
         FmlSprites fml,
@@ -760,6 +794,7 @@ public static class FnmmSceneRenderer
                 }
                 onProgress?.Invoke(0.8f * (start + n) / pageCount, $"Uploading atlas pages... ({start + n}/{pageCount})");
                 onRenderTick?.Invoke();
+                yield return true;
             }
 
             if (pageCache != null)
@@ -923,7 +958,9 @@ public static class FnmmSceneRenderer
     /// main/GL thread smoothly uploads finished textures, animates LoadingScreen, and pumps
     /// SignalR keepalives. Preserves exact per-sprite frame ordering for all sprite types.
     /// </summary>
-    private static Dictionary<string, List<Texture2D>> LoadLevelTexturesParallel(
+    /// <summary>Fills <paramref name="texCache"/>. An iterator so <see cref="LoadLevelTexturesInSteps"/> can pause it
+    /// between uploads; everyone else runs it straight to the end (it only yields when <paramref name="stepped"/>).</summary>
+    private static IEnumerable<bool> LoadLevelTexturesParallel(
         GraphicsDevice gd,
         FnmmLevel level,
         int maxTexSize,
@@ -941,13 +978,15 @@ public static class FnmmSceneRenderer
         long totalLevelRawBytes,
         long initialRemainingCappedRawBytes,
         long initialUsedVramBytes,
-        HashSet<string>? skip)
+        HashSet<string>? skip,
+        Dictionary<string, List<Texture2D>> texCache,
+        bool stepped)
     {
         const long SMALL_SPRITE_EXEMPT_BYTES = 256L * 1024;
         const long GIANT_STRIP_BYTES = 48L * 1024 * 1024;
 
         var totalSw = System.Diagnostics.Stopwatch.StartNew();
-        var texCache = new Dictionary<string, List<Texture2D>>(StringComparer.OrdinalIgnoreCase);
+        int tickMs = stepped ? STEP_MS : 100;
         int totalSprites = level.Sprites.Count;
         int cacheHits = 0;
 
@@ -1049,7 +1088,7 @@ public static class FnmmSceneRenderer
         {
             if (persistentCache != null && totalSprites > 0)
                 Console.WriteLine($"[SceneCache] Textures: {cacheHits}/{totalSprites} sprite(s) reused from cache");
-            return texCache;
+            yield break;
         }
 
         int workerCount;
@@ -1486,11 +1525,12 @@ public static class FnmmSceneRenderer
                             ForceCompactingGc();
                     }
 
-                    if (uiTickSw.ElapsedMilliseconds >= 100)
+                    if (uiTickSw.ElapsedMilliseconds >= tickMs)
                     {
                         float progress = (uploadedJobs / (float)Math.Max(1, totalJobs)) * 0.8f;
                         onProgress?.Invoke(progress, $"Creating GPU textures... ({completedSprites}/{totalSprites})");
                         onRenderTick?.Invoke();
+                        if (stepped) yield return true;
                         uiTickSw.Restart();
                     }
                 }
@@ -1498,13 +1538,14 @@ public static class FnmmSceneRenderer
                 if (uploadedJobs < totalJobs)
                 {
                     if (!didWork)
-                        completedSignal.WaitOne(50);
+                        completedSignal.WaitOne(stepped ? 15 : 50);
 
-                    if (uiTickSw.ElapsedMilliseconds >= 100)
+                    if (uiTickSw.ElapsedMilliseconds >= tickMs)
                     {
                         float progress = (uploadedJobs / (float)Math.Max(1, totalJobs)) * 0.8f;
                         onProgress?.Invoke(progress, $"Creating GPU textures... ({completedSprites}/{totalSprites})");
                         onRenderTick?.Invoke();
+                        if (stepped) yield return true;
                         uiTickSw.Restart();
                     }
                 }
@@ -1512,6 +1553,18 @@ public static class FnmmSceneRenderer
         }
         finally
         {
+            // Given up halfway (stepped load cancelled, or an exception): workers would wait forever for the
+            // upload slots, so drop the queued jobs and free the slots of what they already prepared.
+            if (uploadedJobs < totalJobs)
+            {
+                giantQueue.Clear();
+                normalQueue.Clear();
+                while (!workers.All(t => t.IsCompleted))
+                {
+                    while (completedQueue.TryDequeue(out _)) readySlots.Release();
+                    completedSignal.WaitOne(20);
+                }
+            }
             try { Task.WaitAll(workers); } catch { }
         }
 
@@ -1526,8 +1579,6 @@ public static class FnmmSceneRenderer
 
         if (persistentCache != null && totalSprites > 0)
             Console.WriteLine($"[SceneCache] Textures: {cacheHits}/{totalSprites} sprite(s) reused from cache");
-
-        return texCache;
     }
 
     private static (Color[] Pixels, int Width, int Height)? PrepareSingleTextureCpu(byte[] pngBytes)

@@ -211,7 +211,7 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>Red EXIT button (top left): leaves the online menu, like ESC and the sidebar's EXIT ONLINE.</summary>
         private Rectangle DrawHubExitButton(SpriteBatch sb, SpriteFont font, Texture2D pixel, int x, int sw, float s)
         {
-            string label = FunkyMakerPlayer.UI.PointerInput.IsTouch ? "<  EXIT" : "ESC  EXIT";
+            string label = "<  EXIT";
             int f = FontPx(16, s, 12, 23);
             Vector2 sz = MeasureText(font, label, f);
             var bar = MenuButtonRect(sw, s);

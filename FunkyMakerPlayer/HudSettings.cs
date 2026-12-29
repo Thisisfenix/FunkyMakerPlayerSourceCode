@@ -303,6 +303,48 @@ public class HudSettings
     /// Get adjusted positions for Downscroll mode.
     /// In Downscroll, health bar and stats move to the top, timer moves to bottom.
     /// </summary>
+    /// <summary>
+    /// The settings to draw with: as saved, or (vertical levels, 720×1280) with fixed places, because the HUD
+    /// editor's are for 1280×720. Bar and score line as in Funky Maker Mobile; visibility and sizes are kept.
+    /// </summary>
+    public HudSettings ForLevel(bool downscroll, int screenHeight)
+    {
+        bool vertical = screenHeight > 720;
+        var hud = vertical ? VerticalLayout() : this;
+        if (!downscroll) return hud;
+        hud = hud.GetDownscrollAdjusted(screenHeight);
+        if (vertical)
+        {
+            // Title, bar and score line one under the other; the status text above the timer
+            hud.SongInfoPosition = new HudPosition(17, 7);
+            hud.HealthBarPosition = new HudPosition(152, 84);
+            hud.ScorePosition = new HudPosition(110, 126);
+            hud.MissesPosition = new HudPosition(290, 126);
+            hud.AccuracyPosition = new HudPosition(420, 126);
+            hud.StatusInfoPosition = new HudPosition(20, 1210);
+        }
+        return hud;
+    }
+
+    private HudSettings VerticalLayout()
+    {
+        var v = (HudSettings)MemberwiseClone();
+        v.HealthBarPosition = new HudPosition(152, 1122);
+        v.HealthBarSize = new HudPosition(416, HealthBarSize.Y);
+        v.ScorePosition = new HudPosition(110, 1168);
+        v.MissesPosition = new HudPosition(290, 1168);
+        v.AccuracyPosition = new HudPosition(420, 1168);
+        v.TimerBarPosition = new HudPosition(110, 4);
+        v.TimerBarSize = new HudPosition(500, TimerBarSize.Y);
+        v.SongInfoPosition = new HudPosition(17, 42);
+        v.StatusInfoPosition = new HudPosition(20, 1246);
+        v.JudgementPosition = new HudPosition(320, 540);
+        v.ComboPosition = new HudPosition(330, 600);
+        v.OpponentIconPosition = new HudPosition(102, 1082);
+        v.PlayerIconPosition = new HudPosition(518, 1082);
+        return v;
+    }
+
     public HudSettings GetDownscrollAdjusted(int screenHeight)
     {
         var adjusted = new HudSettings

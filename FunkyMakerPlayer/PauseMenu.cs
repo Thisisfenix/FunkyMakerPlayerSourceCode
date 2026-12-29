@@ -157,6 +157,10 @@ public class PauseMenu
         // Use render target dimensions for layout calculations
         int sw = rtWidth;
         int sh = rtHeight;
+        // The sizes are fractions of a 720-high picture; vertical levels are 720x1280: same size, a bit lower
+        bool vertical = rtHeight > rtWidth;
+        float fontH = vertical ? displayH * 720f / rtHeight : displayH;
+        float topShift = vertical ? 160f : 0f;
         
         // Dark overlay
         DrawRect(spriteBatch, offsetX, offsetY, displayW, displayH, Color.Black * 0.55f);
@@ -171,15 +175,15 @@ public class PauseMenu
         
         // ── Left-aligned Menu Area (FMM original style) ────────────────────────
         float menuX = TransformX(75f);
-        float menuY = TransformY(220f);
+        float menuY = TransformY(220f + topShift);
         
         // "PAUSED" title - RESPONSIVE
         string title = "PAUSED";
-        int titleFontSize = (int)(displayH * 0.10f);
+        int titleFontSize = (int)(fontH * 0.10f);
         titleFontSize = Math.Clamp(titleFontSize, 52, 128);
         
         float titleX = menuX - TransformSize(10f);
-        float titleY = TransformY(85f);
+        float titleY = TransformY(85f + topShift);
         
         // Title with shadow
         if (_fontRenderer != null)
@@ -208,7 +212,7 @@ public class PauseMenu
         if (_isMultiplayer)
         {
             string liveBadge = "LIVE MATCH - GAMEPLAY CONTINUES";
-            int liveFontSize = Math.Clamp((int)(displayH * 0.022f), 12, 24);
+            int liveFontSize = Math.Clamp((int)(fontH * 0.022f), 12, 24);
             float liveY = titleY + TransformSize(94f);
             if (_fontRenderer != null)
             {
@@ -280,7 +284,7 @@ public class PauseMenu
             
             // Item label - RESPONSIVE
             Color labelColor = isSelected ? Color.White : Color.White * 0.6f;
-            int labelFontSize = (int)(displayH * 0.048f);
+            int labelFontSize = (int)(fontH * 0.048f);
             labelFontSize = Math.Clamp(labelFontSize, 26, 66);
             if (isSelected) labelFontSize += 4;
             
@@ -304,7 +308,7 @@ public class PauseMenu
             if (isSelected)
             {
                 string arrow = ">";
-                int arrowSize = (int)(displayH * 0.052f);
+                int arrowSize = (int)(fontH * 0.052f);
                 arrowSize = Math.Clamp(arrowSize, 28, 68);
                 
                 if (_fontRenderer != null)
@@ -327,7 +331,7 @@ public class PauseMenu
         string instructions = UI.PointerInput.IsTouch
             ? "Tap an option   |   Back: resume"
             : "UP/DOWN: Navigate   |   ENTER / Click: Select   |   ESC: Resume";
-        int instrFontSize = (int)(displayH * 0.025f);
+        int instrFontSize = (int)(fontH * 0.025f);
         instrFontSize = Math.Clamp(instrFontSize, 14, 30);
         
         if (_fontRenderer != null)
