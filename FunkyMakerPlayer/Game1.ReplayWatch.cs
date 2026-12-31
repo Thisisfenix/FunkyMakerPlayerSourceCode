@@ -39,6 +39,7 @@ public partial class Game1
     private bool _replayPointerWasDown;
     private float? _replayDragFraction;
     private Rectangle _rcPanel, _rcBack, _rcPlay, _rcFwd, _rcSpeed, _rcBar, _rcFull, _rcShow;
+    private int _rcBarTouchPad = 8;
     /// <summary>The viewer hid the strip (fullscreen button): the game fills the window. Kept for the session.</summary>
     private bool _replayStripHidden;
     private float _replayShowButtonFade; // the small "show controls" button: seconds since the pointer moved
@@ -238,16 +239,25 @@ public partial class Game1
     private bool ReplayScreenOnTop =>
         _loadingScreen == null && _soloResults == null && !_inMultiplayer && !_inFreeplay && _errorMsg == null;
 
+    private static bool IsPortraitReplayStrip(int windowW, int windowH) => windowW < windowH;
+
     /// <summary>Height of the controls strip under the game picture, in window pixels (0 = none).</summary>
-    private int ReplayStripPixels(int windowH)
+    private int ReplayStripPixels(int windowW, int windowH)
     {
         if (_replayStrip <= 0.001f) return 0;
-        return (int)MathF.Round(ReplayStripFullPixels(windowH) * _replayStrip);
+        return (int)MathF.Round(ReplayStripFullPixels(windowW, windowH) * _replayStrip);
     }
 
     /// <summary>Height of the strip when fully out: its contents are laid out at this size even while sliding.</summary>
-    private static int ReplayStripFullPixels(int windowH) =>
-        (int)MathF.Round(Math.Clamp(windowH * (UI.PointerInput.IsTouch ? 0.085f : 0.065f), 34f, 110f));
+    private static int ReplayStripFullPixels(int windowW, int windowH)
+    {
+        if (IsPortraitReplayStrip(windowW, windowH))
+        {
+            float u = Math.Clamp(windowW / 680f, 0.75f, 2.2f);
+            return (int)MathF.Round(Math.Clamp(96f * u, 72f, Math.Min(windowH * 0.14f, 200f)));
+        }
+        return (int)MathF.Round(Math.Clamp(windowH * (UI.PointerInput.IsTouch ? 0.085f : 0.065f), 34f, 110f));
+    }
 
     /// <summary>Per drawn frame: slides the strip in / out.</summary>
     private void UpdateReplayStripSlide(float dt)
@@ -277,8 +287,12 @@ public partial class Game1
             {
                 if (t.State is Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Released
                     or Microsoft.Xna.Framework.Input.Touch.TouchLocationState.Invalid) continue;
+                var pt = new Point((int)t.Position.X, (int)t.Position.Y);
+#if ANDROID
+                if (_touchControls?.IsPointOnPauseButton(pt) == true) continue;
+#endif
                 down = true;
-                pointer = new Point((int)t.Position.X, (int)t.Position.Y);
+                pointer = pt;
                 break;
             }
         }
@@ -306,7 +320,7 @@ public partial class Game1
         }
 
         var bar = _rcBar;
-        bar.Inflate(0, Math.Max(8, _rcPanel.Height / 3));
+        bar.Inflate(0, Math.Max(8, _rcBarTouchPad));
         if (pressed && bar.Contains(pointer) && _started)
             _replayDragFraction = BarFraction(pointer.X);
         if (_replayDragFraction != null)
@@ -383,7 +397,7 @@ public partial class Game1
         if (_font == null || _pixel == null || _activeReplay == null) return;
         int bw = GraphicsDevice.PresentationParameters.BackBufferWidth;
         int bh = GraphicsDevice.PresentationParameters.BackBufferHeight;
-        int visible = ReplayStripPixels(bh);
+        int visible = ReplayStripPixels(bw, bh);
         if (visible <= 0)
         {
             _rcPanel = Rectangle.Empty;
@@ -394,67 +408,143 @@ public partial class Game1
 
         GraphicsDevice.SetRenderTarget(null);
         _spriteBatch.Begin(blendState: BlendState.AlphaBlend, samplerState: SamplerState.LinearClamp);
-        int h = ReplayStripFullPixels(bh);       // laid out at full size, slid down while partly out
+        int h = ReplayStripFullPixels(bw, bh);   // laid out at full size, slid down while partly out
         _rcPanel = new Rectangle(0, bh - visible, bw, h);
         var accent = new Color(255, 68, 136);
         _spriteBatch.Draw(_pixel, _rcPanel, new Color(12, 12, 20));
-        _spriteBatch.Draw(_pixel, new Rectangle(0, _rcPanel.Y, bw, Math.Max(1, h / 24)), accent);
+        int accentH = Math.Max(1, h / (IsPortraitReplayStrip(bw, bh) ? 48 : 24));
+        _spriteBatch.Draw(_pixel, new Rectangle(0, _rcPanel.Y, bw, accentH), accent);
 
-        float u = h / 46f;                       // strip units (46 = full strip at 720p)
-        float textScale = 0.48f * u;
-        int pad = (int)(10 * u), gap = (int)(6 * u);
-        int btnH = h - (int)(14 * u), by = _rcPanel.Y + (h - btnH) / 2 + (int)(u);
         bool live = !_inPauseMenu && _replayStrip >= 0.99f;
         float a = live ? 1f : 0.5f;
 
+        if (IsPortraitReplayStrip(bw, bh))
+        {
+            // Portrait (vertical levels on Android): 2 rows so the progress bar and controls fit cleanly.
+            int topY = _rcPanel.Y + accentH;
+            int rowH = Math.Max(20, (h - accentH) / 2);
+            float u = h / 96f;
+            float textScale = 0.44f * u;
+            int pad = (int)(10 * u), gap = (int)(6 * u);
+            int row1Cy = topY + rowH / 2;
+            int row2Y = topY + rowH;
+            int row2Cy = row2Y + rowH / 2;
+            int btnH = Math.Max(18, rowH - (int)(10 * u));
+            int by = row2Y + (rowH - btnH) / 2;
+
+            void RowText(string text, float tx, int cy, Color color) =>
+                _spriteBatch.DrawUiString(_font, text, new Vector2(tx, cy - _font.MeasureUi(text).Y * textScale / 2f),
+                    color, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+
+            // Row 1: REPLAY label, wide progress bar, clock
+            int x1 = pad;
+            RowText("REPLAY", x1, row1Cy, accent * a);
+            x1 += (int)(_font.MeasureUi("REPLAY").X * textScale) + (int)(10 * u);
+
+            float shownP = _replayDragFraction is float fp ? fp * ReplayLength : Math.Max(0f, _songTime);
+            string timeP = $"{Clock(shownP)} / {Clock(ReplayLength)}";
+            float twP = _font.MeasureUi(timeP).X * textScale;
+            int barRightP = bw - pad - (int)twP - (int)(10 * u);
+            int thickP = Math.Max(3, (int)(5 * u));
+            _rcBar = new Rectangle(x1, row1Cy - thickP / 2, Math.Max(24, barRightP - x1), thickP);
+            _rcBarTouchPad = Math.Max(6, rowH / 2 - 4);
+            _spriteBatch.Draw(_pixel, _rcBar, new Color(60, 60, 84) * a);
+            float fracP = MathHelper.Clamp(shownP / ReplayLength, 0f, 1f);
+            _spriteBatch.Draw(_pixel, new Rectangle(_rcBar.X, _rcBar.Y, (int)(_rcBar.Width * fracP), _rcBar.Height), accent * a);
+            int knobP = (int)(13 * u);
+            _spriteBatch.Draw(_pixel, new Rectangle(_rcBar.X + (int)(_rcBar.Width * fracP) - knobP / 2, _rcBar.Center.Y - knobP / 2, knobP, knobP), Color.White * a);
+            RowText(timeP, bw - pad - twP, row1Cy, Color.White * a);
+
+            // Row 2: playback buttons on the left, fullscreen on the right, info / message in between
+            int x2 = pad;
+            Rectangle PortraitButton(int w, string label, bool on)
+            {
+                var r = new Rectangle(x2, by, w, btnH);
+                x2 += w + gap;
+                bool hover = live && r.Contains(_replayPointer) && !UI.PointerInput.IsTouch;
+                _spriteBatch.Draw(_pixel, r, (on ? accent * 0.55f : hover ? new Color(70, 70, 100) : new Color(34, 34, 52)) * a);
+                Vector2 size = _font.MeasureUi(label) * textScale;
+                _spriteBatch.DrawUiString(_font, label, new Vector2(r.X + (r.Width - size.X) / 2f, r.Y + (r.Height - size.Y) / 2f),
+                    Color.White * a, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                return r;
+            }
+            _rcBack = PortraitButton((int)(54 * u), "-5s", false);
+            _rcPlay = PortraitButton((int)(78 * u), _paused ? "PLAY" : "PAUSE", _paused);
+            _rcFwd = PortraitButton((int)(54 * u), "+5s", false);
+            _rcSpeed = PortraitButton((int)(64 * u), $"{_replaySpeed:0.##}x", Math.Abs(_replaySpeed - 1f) > 0.001f);
+
+            int fullWP = btnH + (int)(8 * u);
+            _rcFull = new Rectangle(bw - pad - fullWP, by, fullWP, btnH);
+            bool fullHoverP = live && _rcFull.Contains(_replayPointer) && !UI.PointerInput.IsTouch;
+            _spriteBatch.Draw(_pixel, _rcFull, (fullHoverP ? new Color(70, 70, 100) : new Color(34, 34, 52)) * a);
+            DrawCornersIcon(_rcFull, (int)(btnH * 0.5f), Math.Max(2, (int)(2 * u)), Color.White * a, inward: false);
+
+            int infoLeft = x2 + (int)(6 * u);
+            int infoMaxW = _rcFull.X - infoLeft - (int)(8 * u);
+            if (infoMaxW > 40)
+            {
+                string infoP = _replayMessage ?? ReplayStripInfo();
+                RowText(FitText(infoP, textScale, infoMaxW), infoLeft, row2Cy,
+                    (_replayMessage != null ? new Color(255, 210, 80) : new Color(200, 200, 220)) * a);
+            }
+            _spriteBatch.End();
+            return;
+        }
+
+        float uL = h / 46f;                      // strip units (46 = full strip at 720p)
+        float textScaleL = 0.48f * uL;
+        int padL = (int)(10 * uL), gapL = (int)(6 * uL);
+        int btnHL = h - (int)(14 * uL), byL = _rcPanel.Y + (h - btnHL) / 2 + (int)(uL);
+        _rcBarTouchPad = Math.Max(8, h / 3);
+
         void Text(string text, float x, Color color) =>
-            _spriteBatch.DrawUiString(_font, text, new Vector2(x, _rcPanel.Center.Y + u - _font.MeasureUi(text).Y * textScale / 2f),
-                color, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+            _spriteBatch.DrawUiString(_font, text, new Vector2(x, _rcPanel.Center.Y + uL - _font.MeasureUi(text).Y * textScaleL / 2f),
+                color, 0f, Vector2.Zero, textScaleL, SpriteEffects.None, 0f);
 
         // Left: REPLAY + players / message
-        int x = pad;
+        int x = padL;
         Text("REPLAY", x, accent * a);
-        x += (int)(_font.MeasureUi("REPLAY").X * textScale) + (int)(12 * u);
+        x += (int)(_font.MeasureUi("REPLAY").X * textScaleL) + (int)(12 * uL);
         int infoW = (int)(bw * (_replayMessage != null ? 0.42f : 0.28f));
         string info = _replayMessage ?? ReplayStripInfo();
-        Text(FitText(info, textScale, infoW), x, (_replayMessage != null ? new Color(255, 210, 80) : new Color(200, 200, 220)) * a);
-        x += infoW + (int)(10 * u);
+        Text(FitText(info, textScaleL, infoW), x, (_replayMessage != null ? new Color(255, 210, 80) : new Color(200, 200, 220)) * a);
+        x += infoW + (int)(10 * uL);
 
         Rectangle Button(int w, string label, bool on)
         {
-            var r = new Rectangle(x, by, w, btnH);
-            x += w + gap;
+            var r = new Rectangle(x, byL, w, btnHL);
+            x += w + gapL;
             bool hover = live && r.Contains(_replayPointer) && !UI.PointerInput.IsTouch;
             _spriteBatch.Draw(_pixel, r, (on ? accent * 0.55f : hover ? new Color(70, 70, 100) : new Color(34, 34, 52)) * a);
-            Vector2 size = _font.MeasureUi(label) * textScale;
+            Vector2 size = _font.MeasureUi(label) * textScaleL;
             _spriteBatch.DrawUiString(_font, label, new Vector2(r.X + (r.Width - size.X) / 2f, r.Y + (r.Height - size.Y) / 2f),
-                Color.White * a, 0f, Vector2.Zero, textScale, SpriteEffects.None, 0f);
+                Color.White * a, 0f, Vector2.Zero, textScaleL, SpriteEffects.None, 0f);
             return r;
         }
-        _rcBack = Button((int)(54 * u), "-5s", false);
-        _rcPlay = Button((int)(76 * u), _paused ? "PLAY" : "PAUSE", _paused);
-        _rcFwd = Button((int)(54 * u), "+5s", false);
-        _rcSpeed = Button((int)(64 * u), $"{_replaySpeed:0.##}x", Math.Abs(_replaySpeed - 1f) > 0.001f);
+        _rcBack = Button((int)(54 * uL), "-5s", false);
+        _rcPlay = Button((int)(76 * uL), _paused ? "PLAY" : "PAUSE", _paused);
+        _rcFwd = Button((int)(54 * uL), "+5s", false);
+        _rcSpeed = Button((int)(64 * uL), $"{_replaySpeed:0.##}x", Math.Abs(_replaySpeed - 1f) > 0.001f);
 
         // Right: fullscreen button, then the progress bar + time before it
-        int fullW = btnH + (int)(8 * u);
-        _rcFull = new Rectangle(bw - pad - fullW, by, fullW, btnH);
+        int fullW = btnHL + (int)(8 * uL);
+        _rcFull = new Rectangle(bw - padL - fullW, byL, fullW, btnHL);
         bool fullHover = live && _rcFull.Contains(_replayPointer) && !UI.PointerInput.IsTouch;
         _spriteBatch.Draw(_pixel, _rcFull, (fullHover ? new Color(70, 70, 100) : new Color(34, 34, 52)) * a);
-        DrawCornersIcon(_rcFull, (int)(btnH * 0.5f), Math.Max(2, (int)(2 * u)), Color.White * a, inward: false);
-        int right = _rcFull.X - (int)(10 * u);
+        DrawCornersIcon(_rcFull, (int)(btnHL * 0.5f), Math.Max(2, (int)(2 * uL)), Color.White * a, inward: false);
+        int right = _rcFull.X - (int)(10 * uL);
 
         float shown = _replayDragFraction is float f ? f * ReplayLength : Math.Max(0f, _songTime);
         string time = $"{Clock(shown)} / {Clock(ReplayLength)}";
-        float tw = _font.MeasureUi(time).X * textScale;
-        int barX = x + (int)(8 * u);
-        int barRight = right - (int)tw - (int)(12 * u);
-        int thick = Math.Max(3, (int)(5 * u));
-        _rcBar = new Rectangle(barX, _rcPanel.Center.Y + (int)u - thick / 2, Math.Max(10, barRight - barX), thick);
+        float tw = _font.MeasureUi(time).X * textScaleL;
+        int barX = x + (int)(8 * uL);
+        int barRight = right - (int)tw - (int)(12 * uL);
+        int thick = Math.Max(3, (int)(5 * uL));
+        _rcBar = new Rectangle(barX, _rcPanel.Center.Y + (int)uL - thick / 2, Math.Max(10, barRight - barX), thick);
         _spriteBatch.Draw(_pixel, _rcBar, new Color(60, 60, 84) * a);
         float frac = MathHelper.Clamp(shown / ReplayLength, 0f, 1f);
         _spriteBatch.Draw(_pixel, new Rectangle(_rcBar.X, _rcBar.Y, (int)(_rcBar.Width * frac), _rcBar.Height), accent * a);
-        int knob = (int)(13 * u);
+        int knob = (int)(13 * uL);
         _spriteBatch.Draw(_pixel, new Rectangle(_rcBar.X + (int)(_rcBar.Width * frac) - knob / 2, _rcBar.Center.Y - knob / 2, knob, knob), Color.White * a);
         Text(time, right - tw, Color.White * a);
         _spriteBatch.End();

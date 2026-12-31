@@ -25,6 +25,8 @@ public class TouchControls
     
     private ControlMode _mode = ControlMode.Menu;
     private bool _hidePauseButton = false;  // Hide pause button in multiplayer
+    private bool _disableLaneHitboxes = false; // Watching replays: keep pause button, disable 4 lane hitboxes
+    private bool _pauseButtonDownscroll = false; // Track Downscroll so vertical pause button repositions on toggle
     private readonly Hitbox[] _hitboxes = new Hitbox[4];
     private readonly List<VirtualButton> _menuButtons = new();
     private VirtualButton? _pauseButton;  // Separate pause button for gameplay only
@@ -160,7 +162,13 @@ public class TouchControls
     public void SyncBounds(int screenWidth, int screenHeight)
     {
         if (screenWidth <= 0 || screenHeight <= 0) return;
-        if (screenWidth == _screenWidth && screenHeight == _screenHeight) return;
+        if (screenWidth == _screenWidth && screenHeight == _screenHeight)
+        {
+            // Vertical levels place the pause button differently for upscroll vs downscroll
+            if (_screenHeight > _screenWidth && _pauseButtonDownscroll != NoteRenderer.Downscroll)
+                InitializePauseButton();
+            return;
+        }
 
         _screenWidth = screenWidth;
         _screenHeight = screenHeight;
@@ -312,6 +320,7 @@ public class TouchControls
     /// </summary>
     private void InitializePauseButton()
     {
+        _pauseButtonDownscroll = NoteRenderer.Downscroll;
         int buttonSize = (int)(_screenHeight * MENU_BUTTON_SIZE);
         // Hacer el botón más grande (1.0x en lugar de 0.7x) y más fácil de presionar
         int pauseButtonSize = (int)(buttonSize * 1.0f);
@@ -381,6 +390,33 @@ public class TouchControls
         if (_hidePauseButton == hide) return; // called every frame: log only changes
         _hidePauseButton = hide;
         Console.WriteLine($"[TouchControls] Pause button {(hide ? "hidden" : "visible")}");
+    }
+
+    /// <summary>
+    /// Disable the 4 gameplay lane hitboxes while keeping the pause button active (used when watching
+    /// replays so tapping replay controls never triggers or flashes lane hitboxes).
+    /// </summary>
+    public void SetDisableLaneHitboxes(bool disable)
+    {
+        if (_disableLaneHitboxes == disable) return;
+        _disableLaneHitboxes = disable;
+        if (disable)
+        {
+            _fingerLane.Clear();
+            _skipFingerIds.Clear();
+            Array.Clear(_laneDown, 0, _laneDown.Length);
+            Array.Clear(_laneDownPrev, 0, _laneDownPrev.Length);
+            Array.Clear(_laneJustPressed, 0, _laneJustPressed.Length);
+            for (int i = 0; i < _hitboxes.Length; i++)
+                if (_hitboxes[i] != null) _hitboxes[i].IsPressed = false;
+        }
+    }
+
+    /// <summary>Returns true if a screen point falls inside the visible gameplay pause button.</summary>
+    public bool IsPointOnPauseButton(Point point)
+    {
+        return _allControlsVisible && _mode == ControlMode.Gameplay && !_hidePauseButton &&
+               _pauseButton != null && _pauseButton.Bounds.Contains(point);
     }
     
     /// <summary>
@@ -507,9 +543,9 @@ public class TouchControls
                     bool isTrackedLane = _fingerLane.TryGetValue(touch.Id, out int lane);
 
                     // Skip Breaks prompt: claims only touches that started on it
-                    if (_skipFingerIds.Contains(touch.Id) || (!isTrackedLane && !isTrackedPause &&
+                    if (!_disableLaneHitboxes && (_skipFingerIds.Contains(touch.Id) || (!isTrackedLane && !isTrackedPause &&
                         touch.State == TouchLocationState.Pressed && SkipButtonBounds is Rectangle skipRect &&
-                        skipRect.Contains((int)touchPos.X, (int)touchPos.Y)))
+                        skipRect.Contains((int)touchPos.X, (int)touchPos.Y))))
                     {
                         _skipFingerIds.Add(touch.Id);
                         _keyStates[Keys.Space] = true;
@@ -524,6 +560,8 @@ public class TouchControls
                         _keyStates[Keys.P] = true;
                         continue;
                     }
+
+                    if (_disableLaneHitboxes) continue;
 
                     if (!isTrackedLane || touch.State == TouchLocationState.Pressed)
                     {
@@ -728,7 +766,8 @@ public class TouchControls
         
         if (_mode == ControlMode.Gameplay)
         {
-            DrawGameplayHitboxes(spriteBatch);
+            if (!_disableLaneHitboxes)
+                DrawGameplayHitboxes(spriteBatch);
             DrawPauseButton(spriteBatch, font);  // Always draw pause button in gameplay
         }
         else if (MenuButtonsShown)

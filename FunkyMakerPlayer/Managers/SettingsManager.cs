@@ -116,6 +116,7 @@ public partial class SettingsManager
         UnfocusSearch();
         // The online settings are opened on purpose (Open); anything else opens the game's
         OnlineMode = false;
+        _onlineCharactersCache = null;
         CurrentTab = 0;
         Selection = 0;
         ScrollOffset = 0f;
@@ -1598,9 +1599,15 @@ public partial class SettingsManager
         var fr = fontRenderer;
 
         const float referenceHeight = 720f;
+        bool isPortrait = screenHeight > screenWidth;
+        // Portrait (vertical levels on Android): scale from width too so controls don't blow up to 3.9x
+        // and overlap on narrow screens; landscape keeps the exact height-based scale.
+        float baseScale = isPortrait
+            ? Math.Min(screenWidth / 960f, screenHeight / referenceHeight)
+            : screenHeight / referenceHeight;
         // × the touch boost (fork): bigger rows and text on phones (UI/UiScale.Touch), at most 1.2x
         // so enough rows still fit above the description box
-        float scaleFactor = screenHeight / referenceHeight * Math.Min(1.2f,
+        float scaleFactor = baseScale * Math.Min(1.2f,
             UI.UiScale.FromScreen(screenWidth, screenHeight) / UI.UiScale.Proportional(screenWidth, screenHeight));
 
         // ── Background ────────────────────────────────────────────────────────
@@ -1627,22 +1634,24 @@ public partial class SettingsManager
             DrawRect(spriteBatch, pixel, 0, y, screenWidth, 1, barColor);
         }
 
-        // Title with shadow
-        int titleSize = Math.Max(16, (int)(48 * scaleFactor));
-        float titleX = 22 * scaleFactor;
-        string title = OnlineMode ? "ONLINE SETTINGS" : "SETTINGS";
-        Vector2 titleSz = Measure(font, fr, title, titleSize);
-        float titleY = Math.Max(0f, (tabY - titleSz.Y) / 2f);
-        Text(spriteBatch, font, fr, title, new Vector2(titleX + 2, titleY + 2), Color.Black * 0.5f, titleSize);
-        Text(spriteBatch, font, fr, title, new Vector2(titleX, titleY), Accent, titleSize);
-
-        // Top-right clickable back button
+        // Top-right clickable back button (laid out before the title so narrow screens never let the title overlap it)
         // Touch: a bigger "< BACK" (the button read "ESC: Back" and was 26 px tall at 720p).
         int backBtnW = (int)((UI.PointerInput.IsTouch ? 140 : 110) * scaleFactor);
         int backBtnH = (int)((UI.PointerInput.IsTouch ? 36 : 26) * scaleFactor);
         int backBtnX = screenWidth - backBtnW - (int)(18 * scaleFactor);
         int backBtnY = Math.Max(4, (tabY - backBtnH) / 2);
         _backBtnRect = new Rectangle(backBtnX, backBtnY, backBtnW, backBtnH);
+
+        // Title with shadow
+        float titleX = 22 * scaleFactor;
+        string title = OnlineMode ? "ONLINE SETTINGS" : "SETTINGS";
+        float maxTitleW = Math.Max(80f, backBtnX - titleX - 16 * scaleFactor);
+        int titleSize = FitSize(font, fr, title, Math.Max(16, (int)(48 * scaleFactor)), 14, maxTitleW);
+        Vector2 titleSz = Measure(font, fr, title, titleSize);
+        float titleY = Math.Max(0f, (tabY - titleSz.Y) / 2f);
+        Text(spriteBatch, font, fr, title, new Vector2(titleX + 2, titleY + 2), Color.Black * 0.5f, titleSize);
+        Text(spriteBatch, font, fr, title, new Vector2(titleX, titleY), Accent, titleSize);
+
         DrawRect(spriteBatch, pixel, backBtnX, backBtnY, backBtnW, backBtnH,
             _backBtnHovered ? Accent * 0.35f : new Color(25, 22, 38) * 0.85f);
         DrawRect(spriteBatch, pixel, backBtnX, backBtnY + backBtnH - 1, backBtnW, 1,
@@ -1725,7 +1734,7 @@ public partial class SettingsManager
         // ── Content area ──────────────────────────────────────────────────────
         float listTop = headerH + 6 * scaleFactor;
         float listBottom = descBoxY - 8 * scaleFactor;
-        DrawList(spriteBatch, font, pixel, screenWidth, listTop, listBottom, entries, fr, scaleFactor);
+        DrawList(spriteBatch, font, pixel, screenWidth, isPortrait, listTop, listBottom, entries, fr, scaleFactor);
 
         if (!string.IsNullOrEmpty(description) || lockedReason != null)
             DrawDescription(spriteBatch, font, pixel, fr, lockedReason, description, descBoxX, descBoxY, descBoxW, descBoxH,
@@ -1880,12 +1889,18 @@ public partial class SettingsManager
         }
     }
 
-    private void DrawList(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, float listTop, float listBottom,
+    private void DrawList(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, bool isPortrait, float listTop, float listBottom,
                           List<SettingItem> entries, FontRenderer? fr, float scaleFactor)
     {
         float itemH = Math.Max(34f, 56f * scaleFactor);
-        float panelW = Math.Min(900f * scaleFactor, sw * 0.7f);
-        float panelX = (sw - panelW) / 2f;
+        int barW = Math.Max(4, (int)(8 * scaleFactor));
+        int barMargin = Math.Max(6, (int)(12 * scaleFactor));
+        float panelW = isPortrait
+            ? Math.Max(200f, sw - Math.Max(40f, 44f * scaleFactor) - barW - barMargin)
+            : Math.Min(900f * scaleFactor, sw * 0.7f);
+        float panelX = isPortrait
+            ? Math.Max(16f, (sw - barW - barMargin - panelW) / 2f)
+            : (sw - panelW) / 2f;
         int textSize = Math.Clamp((int)(28 * scaleFactor), 14, 44);
 
         float startY = listTop + 8 * scaleFactor;
@@ -1982,9 +1997,7 @@ public partial class SettingsManager
                 valueColor = LockedColor * (sel ? 0.75f : 0.45f);
             }
             float textY = rowY + (rowH - textH) / 2f;
-
-            // Label
-            Text(sb, font, fr, item.Label, new Vector2(panelX + 10, textY), textColor, textSize);
+            float labelX = panelX + 10;
 
             // Value / Adjustable arrows
             if (item.Kind == SettingKind.Adjustable && item.OnAdjust != null)
@@ -2001,6 +2014,12 @@ public partial class SettingsManager
                 float rightArrowX = rightEdge - arrowW;
                 float valX = rightArrowX - 8f - valSz.X;
                 float leftArrowX = valX - 8f - arrowW;
+
+                // Label fitted to the space left of '<' so narrow portrait screens never overlap it
+                float maxLabelW = Math.Max(40f, leftArrowX - labelX - 10f);
+                int labelSize = FitSize(font, fr, item.Label, textSize, 10, maxLabelW);
+                float labelY = labelSize == textSize ? textY : rowY + (rowH - Measure(font, fr, "Ag", labelSize).Y) / 2f;
+                Text(sb, font, fr, item.Label, new Vector2(labelX, labelY), textColor, labelSize);
 
                 var leftRect = new Rectangle((int)leftArrowX, rowY, (int)arrowW, rowH);
                 var rightRect = new Rectangle((int)rightArrowX, rowY, (int)arrowW, rowH);
@@ -2036,11 +2055,21 @@ public partial class SettingsManager
             }
             else
             {
+                float valueLeft = panelX + panelW - 10;
                 if (!string.IsNullOrEmpty(item.Value))
                 {
-                    Vector2 valueMeasure = Measure(font, fr, item.Value, textSize);
-                    Text(sb, font, fr, item.Value, new Vector2(panelX + panelW - valueMeasure.X - 10, textY), valueColor, textSize);
+                    float maxValW = Math.Max(60f, panelW * 0.52f);
+                    int valSize = FitSize(font, fr, item.Value, textSize, 10, maxValW);
+                    Vector2 valueMeasure = Measure(font, fr, item.Value, valSize);
+                    float valY = valSize == textSize ? textY : rowY + (rowH - valueMeasure.Y) / 2f;
+                    valueLeft = panelX + panelW - valueMeasure.X - 10;
+                    Text(sb, font, fr, item.Value, new Vector2(valueLeft, valY), valueColor, valSize);
                 }
+
+                float maxLabelW = Math.Max(40f, valueLeft - labelX - 10f);
+                int labelSize = FitSize(font, fr, item.Label, textSize, 10, maxLabelW);
+                float labelY = labelSize == textSize ? textY : rowY + (rowH - Measure(font, fr, "Ag", labelSize).Y) / 2f;
+                Text(sb, font, fr, item.Label, new Vector2(labelX, labelY), textColor, labelSize);
 
                 var clippedRow = Rectangle.Intersect(fullRowRect, scissorRect);
                 if (!clippedRow.IsEmpty)
@@ -2060,8 +2089,7 @@ public partial class SettingsManager
             float trackH = Math.Max(20f, listBottom - trackTop - 8 * scaleFactor);
             float scrollBarH = Math.Max(30f, trackH * (availableHeight / totalHeight));
             float scrollBarY = trackTop + (trackH - scrollBarH) * (ScrollOffset / maxScroll);
-            int barW = Math.Max(4, (int)(8 * scaleFactor));
-            int barX = sw - barW - Math.Max(6, (int)(12 * scaleFactor));
+            int barX = sw - barW - barMargin;
 
             DrawRect(sb, pixel, barX, (int)trackTop, barW, (int)trackH, Color.Black * 0.3f);
             DrawRect(sb, pixel, barX, (int)scrollBarY, barW, (int)scrollBarH, Accent * 0.7f);

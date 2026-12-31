@@ -164,7 +164,9 @@ namespace FunkyMakerPlayer.Multiplayer
             int barBottom = DrawTopBar(sb, font, pixel, sw, s, null, _hubSelection == HubMenuButton && !_sidebarOpen);
 
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, s,
-                "ARROWS or MOUSE: Navigate  |  ENTER or CLICK: Select  |  ESC: Back");
+                FunkyMakerPlayer.UI.PointerInput.IsTouch
+                    ? "Tap a tile or your card  |  Back gesture: return"
+                    : "ARROWS or MOUSE: Navigate  |  ENTER or CLICK: Select  |  ESC: Back");
 
             // Player card on the right, tiles in the rest
             int top = barBottom + Px(26, s, 14);

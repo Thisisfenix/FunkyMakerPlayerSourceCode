@@ -49,11 +49,15 @@ public partial class SettingsManager
     /// <summary>Value text of the selected row.</summary>
     private Color SelectedValueColor => OnlineMode ? new Color(170, 230, 255) : new Color(0xFF, 0xAA, 0xDD);
 
+    // Cached list of custom characters for Online Settings so Draw() never scans mods/characters/ every frame
+    private List<Editors.Character.CharacterSummary>? _onlineCharactersCache;
+
     /// <summary>Opens the settings screen: the online settings, or the game's.</summary>
     public void Open(bool online)
     {
         if (IsActive && OnlineMode == online) return;
         IsActive = false;
+        _onlineCharactersCache = null;
         OnlineMode = online;
         _search = "";
         SetTab(0);
@@ -96,7 +100,9 @@ public partial class SettingsManager
         {
             Label = "Discord Account",
             Value = loggedIn
-                ? (logoutArmed ? "Click again to log out" : (string.IsNullOrWhiteSpace(mp.AccountName) ? mp.Username : mp.AccountName))
+                ? (logoutArmed
+                    ? (UI.PointerInput.IsTouch ? "Tap again to log out" : "Click again to log out")
+                    : (string.IsNullOrWhiteSpace(mp.AccountName) ? mp.Username : mp.AccountName))
                 : login.State switch
                 {
                     DiscordLogin.LoginState.Starting => "Opening Discord...",
@@ -147,7 +153,7 @@ public partial class SettingsManager
             Description = "A character from mods/characters/ that replaces yours in online matches. Only you see it. Level Default = the level's own character. Not used with Chart Only.",
             OnAdjust = (isLeft, _) =>
             {
-                var chars = Editors.Character.CharacterLibrary.ScanCharacters(bakedOnly: false);
+                var chars = _onlineCharactersCache = Editors.Character.CharacterLibrary.ScanCharacters(bakedOnly: false);
                 var options = new List<string>(chars.Count + 1) { "" };
                 foreach (var c in chars) options.Add(c.Slug);
                 int cur = Math.Max(0, options.FindIndex(s => string.Equals(s, mp.EquippedCharacter ?? "", StringComparison.OrdinalIgnoreCase)));
@@ -157,10 +163,10 @@ public partial class SettingsManager
         });
     }
 
-    private static string OnlineCharacterLabel(string? slug)
+    private string OnlineCharacterLabel(string? slug)
     {
         if (string.IsNullOrWhiteSpace(slug)) return "Level Default";
-        var chars = Editors.Character.CharacterLibrary.ScanCharacters(bakedOnly: false);
+        var chars = _onlineCharactersCache ??= Editors.Character.CharacterLibrary.ScanCharacters(bakedOnly: false);
         var match = chars.Find(c => string.Equals(c.Slug, slug, StringComparison.OrdinalIgnoreCase));
         return match != null ? match.Name : $"{slug} (missing)";
     }

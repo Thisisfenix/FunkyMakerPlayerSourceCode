@@ -1245,6 +1245,9 @@ public partial class Game1 : Game
             
             // Allow pause button even in multiplayer (Minecraft-style non-blocking pause/settings)
             _touchControls.SetHidePauseButton(false);
+            // Watching a replay: keep the pause button, but disable the 4 gameplay lane hitboxes so
+            // tapping the replay controls never flashes or triggers lane presses behind them.
+            _touchControls.SetDisableLaneHitboxes(IsWatchingReplay);
 
             if (NoteRenderer.ModernLayout != ModernTouchInput)
             {
@@ -1254,7 +1257,7 @@ public partial class Game1 : Game
             }
 
             // Modern Input: touch columns follow the player's receptors (render target → touch space)
-            if (ModernTouchInput && inGameplay && _noteRenderers.Count > 0)
+            if (ModernTouchInput && inGameplay && !IsWatchingReplay && _noteRenderers.Count > 0)
             {
                 float laneW = _noteRenderers[0].LaneCenters(_modernLaneCenters);
                 var (dst, _) = ComputeLetterbox(touchW, touchH);

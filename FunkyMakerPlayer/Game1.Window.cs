@@ -114,7 +114,7 @@ public partial class Game1
     /// </summary>
     private (Rectangle bounds, float scale) ComputeLetterbox(int targetW, int targetH, bool withReplayStrip = true)
     {
-        int availH = withReplayStrip ? Math.Max(1, targetH - ReplayStripPixels(targetH)) : targetH;
+        int availH = withReplayStrip ? Math.Max(1, targetH - ReplayStripPixels(targetW, targetH)) : targetH;
         float scale = Math.Min((float)targetW / _rtWidth, (float)availH / _rtHeight);
         int dstW = (int)(_rtWidth * scale);
         int dstH = (int)(_rtHeight * scale);

@@ -1351,7 +1351,10 @@ Editor stage preview); `Game1` delegates to it.
   narrow strip in the middle of a landscape screen. Checked on a phone (Orbeatz,
   downscroll, ~120 fps): turns on load, back to landscape on exit.
 - **Touch pause button upright** (`TouchControls.InitializePauseButton`): smaller, in the black band over the picture; its landscape
-  size covered the health bar. Vertical downscroll stacks title, bar and score line at the top (`HudSettings.ForLevel`).
+  size covered the health bar. Vertical downscroll stacks title, bar and score line at the top (`HudSettings.ForLevel`). `SyncBounds`
+  re-runs `InitializePauseButton` if `NoteRenderer.Downscroll` changes while upright (2026-12-31), and `SettingsManager.Draw` scales
+  from width on portrait screens (`screenHeight > screenWidth`, full-width list + fitted title/labels) so opening Settings during a
+  vertical level doesn't blow up controls or overlap `< >` buttons.
 
 - `UI/GameplayHudOverlay.DrawHUD` draws the whole gameplay HUD (health bars,
   single/multiplayer stats, timer, song info, debug info, FPS, controls
@@ -3051,7 +3054,9 @@ ONLINE SETTINGS below.)
   sidebar (`MultiplayerMenu.SettingsRequest`, consumed by Game1; GAME SETTINGS = `Open(false)`).
   Online mode: cyan accent, navy opaque background, title ONLINE SETTINGS, its own tabs (search only
   covers them); closing returns the screen to game mode (`OnClosed`). Tabs: ACCOUNT (Discord Account:
-  log in / select twice to log out; Name Color hue ±10; My Character), MATCHES (Opponent's Arrows =
+  log in / select twice to log out, touch says "Tap again to log out"; Name Color hue ±10; My Character,
+  `CharacterLibrary.ScanCharacters` cached per open session in `_onlineCharactersCache` so `Draw()` never
+  rescans `mods/characters/` every frame), MATCHES (Opponent's Arrows =
   the HUD setting, Opponent Opacity; Teams: Rival Strumline; Live Scores List + Side; Chart Only;
   Skip osu! Videos), CONNECTION (Ping Indicator + Corner + Detail; Reset Online Settings, select
   twice). Dropped from the UI: Network Update Rate, Interpolation, HUD Opacity (the last two were not
@@ -3249,9 +3254,13 @@ ONLINE SETTINGS below.)
   opponent's health aren't replayed.
 - **Replay strip** (`DrawReplayStrip`, drawn on the backbuffer after `DrawInternal`): a bar *under*
   the game picture, so nothing covers the HUD. `ComputeLetterbox(.., withReplayStrip: true)` takes
-  `ReplayStripPixels(windowH)` (6.5% of the height, 8.5% on touch, 34-110 px, × the slide
-  `_replayStrip`, 6/s) off the height before fitting the picture; every pointer mapping uses the same
-  letterbox, so pause menu / results / touch stay aligned (`EnsureRenderTarget` passes false). The
+  `ReplayStripPixels(windowW, windowH)` (landscape: 6.5% of height, 8.5% on touch, 34-110 px; portrait:
+  2-row strip sized from `windowW`, 72-200 px, progress bar + clock on row 1 and buttons + info on row 2,
+  × `_replayStrip`, 6/s) off the height before fitting the picture; every pointer mapping uses the same
+  letterbox, so pause menu / results / touch stay aligned (`EnsureRenderTarget` passes false). On Android,
+  watching a replay keeps the pause button active while disabling the 4 gameplay lane hitboxes
+  (`TouchControls.SetDisableLaneHitboxes`, and `UpdateReplayControls` ignores touches on the pause button)
+  so tapping replay controls never flashes lane hitboxes behind them (2026-12-31). The
   strip shows only on the gameplay screen (`ReplayScreenOnTop`: not on the loading screen, results,
   menus or an error). Left to right: REPLAY + who (room: you | mode, N players; duel: A vs B; solo:
   name, rate / enemy side) or the current replay message (yellow), then -5s, PLAY / PAUSE
@@ -3345,6 +3354,7 @@ old clients never see a vote window (the vote then closes after 30 s and counts 
   WATCH REPLAY are buttons only (the R / W / Delete / A-D keys were removed). Text sizes are in units of a 40 px line (`_k`), whatever
   the font size.
   On narrow / vertical screens the right-hand buttons start after BACK and shrink (2026-12-28); they used to cover it.
+  `DrawButton` also shrinks button labels to fit `r.Width` and narrows touch `BACK` in portrait (2026-12-31) so `"WATCH REPLAY"` never overflows.
 - Timing data: `NoteRenderer.HitErrors` (signed song-time error per note hit, at `NoteTime`, so the
   audio offset applies), converted to real ms / rate. Attempts store `HitErrorMs`, `UnstableRate` and
   `ChartNotes` (the histogram only exists for the run just played). A watched replay is matched to

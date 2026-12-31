@@ -373,7 +373,8 @@ public sealed class SoloResultsScreen
         bool touch = PointerInput.IsTouch;
         float bh = 40f * u, by = barY + (BarH - bh) / 2f;
 
-        var back = new Rectangle((int)(16 * u), (int)by, (int)(150 * u), (int)bh);
+        float backW = touch && sw < sh ? 110f * u : 150f * u;
+        var back = new Rectangle((int)(16 * u), (int)by, (int)backW, (int)bh);
         DrawButton(sb, font, Choice.Continue, back, touch ? "BACK" : "ESC  BACK", new Color(255, 102, 170), a);
 
         var list = new List<(Choice C, string Label, Color Col)>();
@@ -410,7 +411,11 @@ public sealed class SoloResultsScreen
         bool hov = _hovered == c;
         Rect(sb, r.X, r.Y, r.Width, r.Height, (hov ? new Color(50, 44, 78) : Panel) * a);
         Rect(sb, r.X, r.Bottom - (int)(3 * u), r.Width, (int)(3 * u), col * (hov ? a : 0.65f * a));
-        Centered(sb, font, label, r.X + r.Width / 2f, r.Y + (r.Height - LineUnit * 0.46f * u) / 2f, 0.46f * u, (hov ? Color.White : col) * a);
+        float scale = 0.46f * u;
+        float maxW = Math.Max(1f, r.Width - 14f * u);
+        float textW = Measure(font, label) * scale;
+        if (textW > maxW && textW > 0f) scale *= maxW / textW;
+        Centered(sb, font, label, r.X + r.Width / 2f, r.Y + (r.Height - LineUnit * scale) / 2f, scale, (hov ? Color.White : col) * a);
     }
 
     // ── Expanded capsule ────────────────────────────────────────────────────
