@@ -143,7 +143,11 @@ public sealed class OnlineMenuMusic : IDisposable
                     {
                         for (int i = 0; i < QueuedBuffers; i++) SubmitBuffer();
                         _inst.Volume = 0f;
+                        // MonoGame reuses OpenAL sources and never resets a dynamic instance's pitch: without
+                        // this, the music keeps the rate of the last song played at another speed.
+                        _inst.Pitch = 0f;
                         _inst.Play();
+                        _inst.Pitch = 0f;
                         _started = true;
                     }
                     else if (_inst.State == SoundState.Paused)

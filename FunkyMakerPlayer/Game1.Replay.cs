@@ -9,11 +9,15 @@ using Microsoft.Xna.Framework.Graphics;
 namespace FunkyMakerPlayer;
 
 /// <summary>
-/// Replays (fork). Recording: every solo run (and, with the online part, every match) records the
-/// player strumline's input frames (<see cref="NoteRenderer.InputRecorder"/>) and saves them when
-/// the song ends normally. Playback: <see cref="StartReplay"/> loads the level and drives the
-/// player strumline from the recording (<see cref="NoteRenderer.StartReplay"/>), judged at the
-/// recorded song times, so the result is identical to the original run.
+/// Replays (fork). Recording: every solo run (Freeplay song rate and enemy mode included) and every
+/// online match records the player strumline's input frames (<see cref="NoteRenderer.InputRecorder"/>)
+/// and saves them when the song ends normally. Each frame carries the player's own song time, so
+/// online tracks show when every player really pressed, not when their hits reached the others.
+/// Playback: <see cref="StartReplay"/> loads the level and drives the strumlines from the recordings
+/// (<see cref="NoteRenderer.StartReplay"/>), judged at the recorded song times, so the result is
+/// identical to the original run. Room matches: strumline 0 is the saving player, strumline 1 their
+/// rival (or the CPU, as in the match), and everybody else's track is played unseen for the score
+/// list and the score-difference health bar (Game1.ReplayWatch.cs, with the watching controls).
 /// </summary>
 public partial class Game1
 {
@@ -55,7 +59,7 @@ public partial class Game1
         if (browser.ChosenReplay is { } replay)
         {
             browser.ClearChoice();
-            string? error = StartReplay(replay);
+            string? error = StartReplay(replay, returnToOnline: false);
             if (error != null)
             {
                 browser.ShowMessage(error, error: true);
@@ -72,6 +76,21 @@ public partial class Game1
     /// <summary>Role (1/2) of the saving player in the watched online replay.</summary>
     private int DuelReplayRole => _activeReplay?.Local?.Role is 1 or 2 ? _activeReplay!.Local!.Role : 1;
 
+    /// <summary>A room match replay (2-8 players, with the match details) is loaded.</summary>
+    private bool IsRoomReplay => _activeReplay?.IsRoom == true;
+
+    /// <summary>
+    /// The health bar shows the score difference instead of health: live room matches and their
+    /// replays (nobody can die online).
+    /// </summary>
+    private bool ScoreHealthBar => _isMultiplayerMatch || IsRoomReplay;
+
+    /// <summary>Room mode (Protocol.Mode*) of the live match or the watched room replay, else null.</summary>
+    private string? CurrentRoomMode => _isMultiplayerMatch ? _roomMatch?.Mode : IsRoomReplay ? _activeReplay!.Mode : null;
+
+    /// <summary>The replay was started from the online leaderboard: leaving it goes back there.</summary>
+    private bool _replayReturnToOnline;
+
     private int _duelSeenHits, _duelSeenMisses;
 
     /// <summary>True while a replay is being watched (no recording, no stats).</summary>
@@ -81,7 +100,11 @@ public partial class Game1
     /// Starts watching a replay. Returns an error message when it can't be played
     /// (level missing or changed), or null on success.
     /// </summary>
-    public string? StartReplay(ReplayFile replay)
+    /// <param name="returnToOnline">
+    /// True: started from the online leaderboard, leaving goes back there. False: back to Freeplay.
+    /// Null: keep where the replay being left would go (WATCH REPLAY on a replay's results screen).
+    /// </param>
+    public string? StartReplay(ReplayFile replay, bool? returnToOnline = null)
     {
         if (replay.Tracks.Count == 0 || replay.Local == null)
             return "This replay has no recording.";
@@ -89,8 +112,10 @@ public partial class Game1
         if (path == null)
             return $"Level not found: \"{replay.LevelName}\". You need the exact level file the replay was recorded on.";
 
+        if (returnToOnline is bool online) _replayReturnToOnline = online;
         _pendingReplay = replay;
         _inFreeplay = false;
+        _inMultiplayer = false;
         StartLoadingLevel(path);
         return null;
     }
@@ -98,6 +123,9 @@ public partial class Game1
     /// <summary>Finds the level file with the replay's hash (local levels, then the official cache).</summary>
     private static string? FindLevelForReplay(ReplayFile replay)
     {
+#if !ANDROID
+        if (DevLevelForReplay(replay) is { } dev) return dev;
+#endif
         string folder = FreeplayMenu.GetDefaultLevelsFolder();
         try
         {
@@ -138,6 +166,27 @@ public partial class Game1
         _pendingReplay = null;
         _replayRecorder = null;
         _soloResults = null; // a new level replaces the results screen (fork)
+        if (_activeReplay == null) _replayReturnToOnline = false;
+        ResetReplayWatch();
+    }
+
+    /// <summary>
+    /// Watched replay: the Freeplay modifiers it was recorded with (song rate, enemy side). Called by
+    /// ConfigureRunModifiers, so the song plays as it did and the layout matches the recording.
+    /// </summary>
+    private void ApplyReplayModifiers()
+    {
+        if (_activeReplay == null || _activeReplay.IsOnline || _level == null) return;
+        _runRate = FreeplayData.ClampRate(_activeReplay.Rate > 0f ? _activeReplay.Rate : 1f);
+        _runEnemy = _activeReplay.Enemy && _level.Data.Strumlines.Count >= 2;
+    }
+
+    /// <summary>The chart a strumline's track was recorded on (null: no track, keep the layout's chart).</summary>
+    private int? ReplayChartFor(int strumline)
+    {
+        if (_activeReplay == null || _level == null) return null;
+        var track = TrackForStrumline(_activeReplay, strumline);
+        return track != null && track.ChartIndex >= 0 && track.ChartIndex < _level.Data.Strumlines.Count ? track.ChartIndex : null;
     }
 
     /// <summary>Called for each strumline as it is created in SetupLevel.</summary>
@@ -148,7 +197,7 @@ public partial class Game1
             var track = TrackForStrumline(_activeReplay, index);
             if (track != null)
             {
-                renderer.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime);
+                renderer.StartReplay(track.Frames, track.InputBuffer, track.GhostTapping, track.SafeFrames, track.SongStartTime, track.HitWindow, track.Rules);
                 renderer.ScoreMultiplier = track.ScoreMultiplier > 0 ? track.ScoreMultiplier : 1.0;
                 renderer.SetIsPlayer(true);
                 renderer.DisableBotplay = true;
@@ -157,14 +206,19 @@ public partial class Game1
             if (index == 1 && _activeReplay.IsOnline)
             {
                 // The match HUD shows the opponent from these (fed by UpdateDuelReplayStats).
-                _opponentName = track?.Username ?? "Opponent";
-                _opponentColorHue = track?.ColorHue ?? 180;
+                var rival = _activeReplay.IsRoom ? _activeReplay.Participants.FirstOrDefault(p => p.PlayerId == _activeReplay.RivalPlayerId) : null;
+                bool cpu = _activeReplay.IsRoom && string.IsNullOrEmpty(_activeReplay.RivalPlayerId);
+                _opponentName = track?.Username ?? rival?.Username ??
+                                (cpu ? (_activeReplay.Mode == Multiplayer.Rooms.Protocol.ModeMirror ? "CPU" : "Team") : "Opponent");
+                _opponentColorHue = track?.ColorHue ?? rival?.ColorHue ?? 180;
                 _opponentScore = 0;
                 _opponentMisses = _opponentSicks = _opponentGoods = _opponentBads = _opponentShits = 0;
                 _opponentHealth = _opponentTargetHealth = 0.5f;
                 _duelSeenHits = _duelSeenMisses = 0;
-                if (track == null)
-                    ShowReplayMessage("The opponent's recording isn't available: only your side is replayed.", 8f);
+                // Room match: with nobody driving strumline 1 (Mirror, Teams with the CPU), the CPU plays it, as live.
+                if (cpu) renderer.DisableBotplay = false;
+                if (track == null && !cpu)
+                    ShowReplayMessage($"{_opponentName}'s recording isn't available: their notes aren't replayed.", 8f);
             }
             return;
         }
@@ -178,16 +232,25 @@ public partial class Game1
         recorder.Track.InputBuffer = NoteRenderer.InputBuffer;
         recorder.Track.GhostTapping = NoteRenderer.GhostTapping;
         recorder.Track.SafeFrames = NoteRenderer.SafeFramesTime;
+        recorder.Track.HitWindow = NoteRenderer.HIT_WINDOW;
+        recorder.Track.Rules = ReplayTrack.FmmRules;
         recorder.Track.ScoreMultiplier = renderer.ScoreMultiplier;
         var mp = Multiplayer.MultiplayerSettings.Instance;
         recorder.Track.PlayerId = mp.PlayerId;
         recorder.Track.Username = string.IsNullOrWhiteSpace(mp.Username) ? "Player" : mp.Username.Trim();
         recorder.Track.ColorHue = mp.PlayerColorHue;
+        if (_isMultiplayerMatch && _roomMatch != null)
+        {
+            // Room matches: the id the others know this player by (participants, the exchange keys).
+            var room = Multiplayer.Rooms.RoomClient.Instance;
+            recorder.Track.PlayerId = room.YouId;
+            recorder.Track.Username = room.NameOf(room.YouId);
+            recorder.Track.ColorHue = room.HueOf(room.YouId);
+        }
         if (NoteRenderer.Botplay && !_isMultiplayerMatch)
             recorder.Invalidate("botplay");
-        // Freeplay song rate / enemy mode (fork): playback doesn't reproduce them yet.
-        if (RunRateChanged || _runEnemy)
-            recorder.Invalidate("freeplay modifiers");
+        // The Freeplay song rate and enemy mode are saved with the replay (BuildReplayFile) and
+        // played back by ApplyReplayModifiers.
         renderer.InputRecorder = recorder.Add;
         _replayRecorder = recorder;
     }
@@ -199,6 +262,8 @@ public partial class Game1
     private static ReplayTrack? TrackForStrumline(ReplayFile replay, int index)
     {
         if (index == 0) return replay.Local;
+        if (index == 1 && replay.IsRoom)
+            return replay.TrackOf(replay.RivalPlayerId); // the rival the saving player saw (none = the CPU)
         if (index == 1 && replay.IsOnline)
             return replay.Tracks.Where((_, i) => i != replay.LocalTrack).FirstOrDefault();
         return null;
@@ -216,14 +281,15 @@ public partial class Game1
         _opponentBads = opp.Bads;
         _opponentShits = opp.Shits;
         _opponentMaxCombo = Math.Max(_opponentMaxCombo, opp.Combo);
-        // Same health rule as the player's bar (+0.023 per hit, -0.0475 per miss); level events
+        if (IsRoomReplay) return; // the bar shows the score difference (UpdateRoomReplay)
+        // Same health rule as the player's bar (HealthBar.HitGain / MissLoss, without what holds give); level events
         // that change the opponent's health are not replayed.
         int hits = opp.Sicks + opp.Goods + opp.Bads + opp.Shits;
         int newHits = hits - _duelSeenHits, newMisses = opp.Misses - _duelSeenMisses;
         _duelSeenHits = hits;
         _duelSeenMisses = opp.Misses;
-        for (int i = 0; i < newHits; i++) _opponentTargetHealth = Math.Clamp(_opponentTargetHealth + 0.023f, 0f, 1f);
-        for (int i = 0; i < newMisses; i++) _opponentTargetHealth = Math.Clamp(_opponentTargetHealth - 0.0475f, 0f, 1f);
+        for (int i = 0; i < newHits; i++) _opponentTargetHealth = Math.Clamp(_opponentTargetHealth + UI.HealthBar.HitGain, 0f, 1f);
+        for (int i = 0; i < newMisses; i++) _opponentTargetHealth = Math.Clamp(_opponentTargetHealth - UI.HealthBar.MissLoss, 0f, 1f);
         _opponentHealth = _opponentTargetHealth;
     }
 
@@ -242,7 +308,7 @@ public partial class Game1
     {
         Score = r.Score, Misses = r.Misses, Sicks = r.Sicks, Goods = r.Goods, Bads = r.Bads, Shits = r.Shits,
         MaxCombo = maxCombo,
-        Accuracy = ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+        Accuracy = r.Accuracy,
     };
 
     /// <summary>Song finished normally (solo): save the recording, or check a watched replay.</summary>
@@ -253,9 +319,14 @@ public partial class Game1
 
         if (_activeReplay != null)
         {
-            CheckReplayResult(_activeReplay.Local, player);
+            // Jumping around replays the frames in fixed steps instead of the recorded ones: the end
+            // result is then only logged, not warned about.
+            bool quiet = _replaySeeked;
+            CheckReplayResult(_activeReplay.Local, player, quiet);
             if (_activeReplay.IsOnline && _noteRenderers.Count > 1 && TrackForStrumline(_activeReplay, 1) is { } oppTrack)
-                CheckReplayResult(oppTrack, _noteRenderers[1]);
+                CheckReplayResult(oppTrack, _noteRenderers[1], quiet);
+            foreach (var (track, ghost) in _replayGhosts)
+                CheckReplayResult(track, ghost, quiet);
             return;
         }
 
@@ -309,11 +380,76 @@ public partial class Game1
             return;
         }
 
-        string me = Multiplayer.MultiplayerSettings.Instance.OnlinePlayerId;
-        string? opponent = _opponentPlayerId;
-        if (string.IsNullOrWhiteSpace(me) || string.IsNullOrWhiteSpace(opponent) || string.IsNullOrEmpty(replay.LevelHash))
+        string legacyMe = Multiplayer.MultiplayerSettings.Instance.OnlinePlayerId;
+        if (replay.IsRoom && !string.IsNullOrEmpty(replay.MatchId) && !string.IsNullOrEmpty(replay.Local?.PlayerId))
+        {
+            var others = replay.Participants.Select(p => p.PlayerId).Where(id => id != replay.Local!.PlayerId && id.Length > 0).ToList();
+            _ = System.Threading.Tasks.Task.Run(() => ExchangeRoomTracksAsync(replay, legacyMe, others));
             return;
-        _ = System.Threading.Tasks.Task.Run(() => ExchangeReplayTracksAsync(replay, me, opponent!));
+        }
+
+        string? opponent = _opponentPlayerId;
+        if (string.IsNullOrWhiteSpace(legacyMe) || string.IsNullOrWhiteSpace(opponent) || string.IsNullOrEmpty(replay.LevelHash))
+            return;
+        _ = System.Threading.Tasks.Task.Run(() => ExchangeReplayTracksAsync(replay, legacyMe, opponent!));
+    }
+
+    /// <summary>
+    /// Room match (2-8 players): uploads your track keyed by the match, then fetches every other
+    /// participant's (whoever finished the song), adding each to the saved file as it arrives.
+    /// Older builds only use the (player, opponent, level) key, so your rival gets your track there
+    /// too and theirs is looked for there as well.
+    /// </summary>
+    private static async System.Threading.Tasks.Task ExchangeRoomTracksAsync(ReplayFile replay, string legacyMe, List<string> others)
+    {
+        var mine = replay.Local!;
+        string me = mine.PlayerId;
+        string rival = replay.RivalPlayerId;
+        byte[] data = ReplayStore.SerializeTrack(mine);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (await Multiplayer.Transfer.LevelTransferClient.UploadMatchReplayTrackAsync(replay.MatchId, me, data)) break;
+            await System.Threading.Tasks.Task.Delay(3000);
+        }
+        if (!string.IsNullOrEmpty(rival) && !string.IsNullOrEmpty(legacyMe) && !string.IsNullOrEmpty(replay.LevelHash))
+            await Multiplayer.Transfer.LevelTransferClient.UploadReplayTrackAsync(legacyMe, rival, replay.LevelHash, data);
+
+        // The others finish around the same time (a sleeping server can take a while): poll.
+        var pending = new List<string>(others);
+        var deadline = DateTime.UtcNow.AddSeconds(180);
+        while (pending.Count > 0 && DateTime.UtcNow < deadline)
+        {
+            foreach (string id in pending.ToList())
+            {
+                var bytes = await Multiplayer.Transfer.LevelTransferClient.DownloadMatchReplayTrackAsync(replay.MatchId, id);
+                var theirs = bytes != null ? ReplayStore.DeserializeTrack(bytes) : null;
+                if (theirs == null && id == rival && !string.IsNullOrEmpty(legacyMe) && !string.IsNullOrEmpty(replay.LevelHash))
+                {
+                    bytes = await Multiplayer.Transfer.LevelTransferClient.DownloadReplayTrackAsync(id, legacyMe, replay.LevelHash);
+                    theirs = bytes != null ? ReplayStore.DeserializeTrack(bytes) : null;
+                    // Same match? Both song starts are in synced server time; an older match differs by minutes.
+                    if (theirs != null && mine.MatchStartServerMs != 0 && theirs.MatchStartServerMs != 0 &&
+                        Math.Abs(mine.MatchStartServerMs - theirs.MatchStartServerMs) > 30_000)
+                        theirs = null;
+                }
+                if (theirs == null || theirs.Frames.Count == 0) continue;
+                theirs.PlayerId = id; // older builds wrote their device id
+                pending.Remove(id);
+                try
+                {
+                    replay.Tracks.Add(theirs);
+                    ReplayStore.WriteTo(replay, replay.FilePath);
+                    Console.WriteLine($"[Replay] Added {theirs.Username}'s recording ({theirs.Frames.Count} frames)");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Replay] Could not add {theirs.Username}'s track: {ex.Message}");
+                }
+            }
+            if (pending.Count > 0) await System.Threading.Tasks.Task.Delay(4000);
+        }
+        if (pending.Count > 0)
+            Console.WriteLine($"[Replay] No recording from {pending.Count} player(s); the replay shows them without one");
     }
 
     private static async System.Threading.Tasks.Task ExchangeReplayTracksAsync(ReplayFile replay, string me, string opponent)
@@ -361,7 +497,7 @@ public partial class Game1
     {
         recorder.Track.SongStartTime = player.SongStartTime;
         recorder.Track.Result = ResultOf(player, _playerMaxCombo);
-        return new ReplayFile
+        var replay = new ReplayFile
         {
             Kind = kind,
             MatchId = matchId,
@@ -378,11 +514,26 @@ public partial class Game1
             DurationSeconds = _songTime,
             LocalTrack = 0,
             Tracks = new List<ReplayTrack> { recorder.Track },
+            Rate = _runRate,
+            Enemy = _runEnemy,
         };
+        if (_isMultiplayerMatch && _roomMatch != null)
+        {
+            var room = Multiplayer.Rooms.RoomClient.Instance;
+            replay.Mode = _roomMatch.Mode;
+            replay.RivalPlayerId = _opponentPlayerId ?? ""; // strumline 1 at the start (PickRival)
+            replay.Participants = _roomMatch.Players.Select(a => new ReplayParticipant
+            {
+                PlayerId = a.PlayerId, Username = room.NameOf(a.PlayerId), ColorHue = room.HueOf(a.PlayerId),
+                Side = a.Side, Team = a.Team, Avatar = RaceAvatar(a.PlayerId),
+            }).ToList();
+        }
+        replay.Version = replay.NeededVersion;
+        return replay;
     }
 
     /// <summary>Compares a watched track's result with the recorded one; warns if it drifted.</summary>
-    private void CheckReplayResult(ReplayTrack? track, NoteRenderer renderer)
+    private void CheckReplayResult(ReplayTrack? track, NoteRenderer renderer, bool quiet = false)
     {
         if (track == null) return;
         var now = ResultOf(renderer, 0);
@@ -393,6 +544,7 @@ public partial class Game1
         }
         Console.WriteLine($"[Replay] {track.Username}: DESYNC recorded {track.Result.Score}/{track.Result.Misses} " +
                           $"got {now.Score}/{now.Misses}");
+        if (quiet) return;
         ShowReplayMessage($"Replay drifted from the original run ({track.Username}: recorded {track.Result.Score}, replayed {now.Score}).");
     }
 
@@ -411,26 +563,13 @@ public partial class Game1
         }
     }
 
-    /// <summary>"REPLAY" banner with the player names while watching.</summary>
+    /// <summary>
+    /// Messages over the game (live matches: "X left the match"...). While watching a replay, the
+    /// players and messages are in the strip under the picture instead (DrawReplayStrip).
+    /// </summary>
     private void DrawReplayBanner(int sw, int sh)
     {
-        if (_font == null || _pixel == null) return;
-        if (IsWatchingReplay)
-        {
-            var r = _activeReplay!;
-            string who = r.IsOnline && _noteRenderers.Count > 1
-                ? $"{r.Local?.Username} {_noteRenderers[0].Score:N0}  vs  {_opponentName} {_noteRenderers[1].Score:N0}"
-                : r.Local?.Username ?? "";
-            string text = $"REPLAY  |  {who}  |  {DateTimeOffset.FromUnixTimeSeconds(r.CreatedUnix).ToLocalTime():yyyy-MM-dd HH:mm}";
-            float scale = Math.Clamp(sh / 720f, 0.6f, 2f) * 0.6f;
-            Vector2 size = _font.MeasureUi(text) * scale;
-            int padX = (int)(14 * scale / 0.6f), padY = (int)(6 * scale / 0.6f);
-            var rect = new Rectangle((int)(sw / 2f - size.X / 2f) - padX, (int)(sh * 0.012f), (int)size.X + padX * 2, (int)size.Y + padY * 2);
-            _spriteBatch.Draw(_pixel, rect, Color.Black * 0.6f);
-            _spriteBatch.Draw(_pixel, new Rectangle(rect.X, rect.Bottom - 2, rect.Width, 2), new Color(255, 68, 136));
-            _spriteBatch.DrawUiString(_font, text, new Vector2(rect.X + padX, rect.Y + padY), Color.White, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
-        }
-
+        if (_font == null || _pixel == null || IsWatchingReplay) return;
         if (_replayMessage != null)
         {
             float scale = Math.Clamp(sh / 720f, 0.6f, 2f) * 0.5f;

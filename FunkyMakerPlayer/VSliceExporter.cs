@@ -211,9 +211,6 @@ public static class VSliceExporter
     /// </summary>
     private sealed class CamSim
     {
-        // World and viewport of EventProcessor.CameraState.ClampToWorldBounds
-        private const float WorldW = 2160f, WorldH = 1920f, ViewW = 1920f, ViewH = 1080f;
-
         public float X, Y;                 // position target, already clamped
         public double PosEndMs = -1.0;     // end of the active position transition
         public float Scale = 1f, BaseScale = 1f;
@@ -234,41 +231,13 @@ public static class VSliceExporter
         {
             if (!ScaleActive(tMs)) return Scale;
             float k = (float)Math.Clamp((tMs - ScaleStartMs) / Math.Max(1.0, ScaleEndMs - ScaleStartMs), 0.0, 1.0);
-            float e = ScaleEase switch
-            {
-                "default" => 1f - MathF.Exp(-8f * k),
-                "expo" => 1f - MathF.Pow(2f, -10f * k),
-                "circ" => MathF.Sqrt(1f - MathF.Pow(k - 1f, 2f)),
-                "quad" => 1f - (1f - k) * (1f - k),
-                "cubic" => 1f - MathF.Pow(1f - k, 3f),
-                "sine" => MathF.Sin(k * MathF.PI / 2f),
-                "elastic" => k <= 0f ? 0f : k >= 1f ? 1f : MathF.Pow(2f, -10f * k) * MathF.Sin((k - 0.075f) * (2f * MathF.PI) / 0.3f) + 1f,
-                "back" => (k - 1f) * (k - 1f) * (2.70158f * (k - 1f) + 1.70158f) + 1f,
-                "slow" => EaseSlow(k),
-                _ => k
-            };
-            return Math.Max(ScaleFrom + (Scale - ScaleFrom) * e, Math.Min(ScaleFrom, Scale) * 0.5f);
-        }
-
-        /// <summary>Same as EventProcessor.EaseSlow (which the web project does not have).</summary>
-        private static float EaseSlow(float t)
-        {
-            if (t <= 0f) return 0f;
-            if (t >= 1f) return 1f;
-            float lo = 0f, hi = 1f, u = 0.5f;
-            for (int i = 0; i < 20; i++)
-            {
-                u = (lo + hi) / 2f;
-                if (1.2f * (1f - u) * (1f - u) * u + 0.6f * (1f - u) * u * u + u * u * u < t) lo = u; else hi = u;
-            }
-            return 3f * (1f - u) * u * u + u * u * u;
+            return Math.Max(ScaleFrom + (Scale - ScaleFrom) * FmmEase.Apply(ScaleEase, k), 0.01f);
         }
 
         public static (float X, float Y) Clamp(float x, float y, float scale)
         {
-            float hw = ViewW * scale * 0.5f, hh = ViewH * scale * 0.5f;
-            return (hw * 2f >= WorldW ? WorldW * 0.5f : Math.Clamp(x, hw, WorldW - hw),
-                    hh * 2f >= WorldH ? WorldH * 0.5f : Math.Clamp(y, hh, WorldH - hh));
+            var p = CameraState.LimitToWorld(x, y, scale);
+            return (p.X, p.Y);
         }
     }
 
@@ -285,6 +254,8 @@ public static class VSliceExporter
         public float AtlasDownscale { get; set; } = 1f;
         public bool IsPixel { get; set; }
         public List<(string Name, string Prefix, int Fps, bool Looped)> Anims { get; set; } = new();
+        /// <summary>Offset of each animation relative to the first one, in atlas pixels (Flip* = mirrored). Empty = all equal.</summary>
+        public List<(string Name, double X, double Y, double FlipX, double FlipY)> AnimOffsets { get; set; } = new();
     }
 
     /// <summary>
@@ -756,7 +727,8 @@ public static class VSliceExporter
                 var strumTargets = new Dictionary<int, List<(string Kind, string Name)>>();
                 for (int oi = 0; oi < level.Scene.Objects.Count; oi++)
                 {
-                    if (oi == playerObjIdx || oi == oppObjIdx || oi == gfObjIdx) continue;
+                    // V-Slice sings for bf / dad by itself, but never for gf: a level whose rival is on strumline 2 was mute
+                    if (oi == playerObjIdx || oi == oppObjIdx) continue;
                     int sl = (int)level.Scene.Objects[oi].StrumLine;
                     if (sl < 0 || !objTargets.TryGetValue(oi, out var tgt)) continue;
                     if (sl == 0)
@@ -1033,7 +1005,8 @@ public static class VSliceExporter
                     iconFpsMap,
                     startEvents,
                     initCam,
-                    swapAssets));
+                    swapAssets,
+                    sharedPropCache.Values.Where(v => v.AnimOffsets.Count > 0).ToList()));
 
                 double scrollSpeed = Math.Round(Math.Clamp((data.Speed > 0 ? data.Speed : 1f) * 2.5f, 2.5f, 5.0f), 2);
                 double easyScroll = Math.Round(Math.Max(2.0, scrollSpeed * 0.85), 2);
@@ -1277,6 +1250,7 @@ public static class VSliceExporter
         float animOffX = 0f, animOffY = 0f;
         bool? bilinearFlag = null;
         var groups = new List<(string Prefix, List<ExtractedFrame> Frames, int Fps, bool Loop)>();
+        var groupOffsets = new List<(float X, float Y)>(); // same order, in pixels of the first animation's scale
 
         if (level.Sprites.TryGetValue(sprName, out var pair))
         {
@@ -1300,6 +1274,7 @@ public static class VSliceExporter
                     : Math.Clamp(frames.Count / (Math.Max(0.05f, ad.Spd) * (60f / Math.Max(1f, bpm))), 4f, 240f);
                 bool propLooped = (isSingingProp && ai >= 1 && ai <= 4) ? false : ad.Loop;
                 groups.Add((ai == 0 ? "idle" : $"anim_{ai}", frames, (int)Math.Round(fps), propLooped));
+                groupOffsets.Add((ad.Offset.X * ratio, ad.Offset.Y * ratio));
             }
         }
         else
@@ -1379,6 +1354,20 @@ public static class VSliceExporter
                     ? groups.Select(g => (g.Prefix, $"{g.Prefix}_", g.Fps, g.Loop)).ToList()
                     : new List<(string, string, int, bool)>()
             };
+            if (isAnim && groupOffsets.Count == groups.Count)
+            {
+                // The position written for the sprite already includes the first animation's offset
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    var f0 = groups[gi].Frames[0];
+                    double dx = groupOffsets[gi].X - animOffX, dy = groupOffsets[gi].Y - animOffY;
+                    info.AnimOffsets.Add((groups[gi].Prefix,
+                        Math.Round(dx * atlasDownscale, 2), Math.Round(dy * atlasDownscale, 2),
+                        Math.Round((f0.OrigW - origW - dx) * atlasDownscale, 2), Math.Round((f0.OrigH - origH - dy) * atlasDownscale, 2)));
+                }
+                if (info.AnimOffsets.All(a => Math.Abs(a.X) < 0.05 && Math.Abs(a.Y) < 0.05 && Math.Abs(a.FlipX) < 0.05 && Math.Abs(a.FlipY) < 0.05))
+                    info.AnimOffsets.Clear();
+            }
             sharedCache[cacheKey] = info;
             return info;
         }
@@ -2687,8 +2676,14 @@ public static class VSliceExporter
                 if (p.Delay.HasValue || p.Shakes.HasValue)
                 {
                     float delay = p.Delay ?? 0.05f;
-                    if ((p.TimeUnit ?? "seconds") == "beats") delay *= 60f / Math.Max(1f, bpm);
-                    dur = Math.Clamp(delay * Math.Max(1f, p.Shakes ?? 3f), 0.05f, 4f);
+                    // Like FMM (CameraState.StartShake): shakes - 1 jumps, two frames more than the delay apart, each
+                    // fading in about 0.25 s; and its bug with beats (multiplied by the tempo, not divided).
+                    if ((p.TimeUnit ?? "seconds") == "beats") delay *= bpm / 60f;
+                    double gap = Math.Max(0f, delay) + 2.0 / 60.0;
+                    int jumps = Math.Clamp((int)(p.Shakes ?? 3f) - 1, 0, 200);
+                    for (int j = 0; j < jumps; j++)
+                        chartEvents.Add(new ChartEv(tMs + j * gap * 1000.0, "FmmEvent", new { kind = "shake", intensity = Math.Round(strength, 4), dur = Math.Round(Math.Min(gap, 0.25), 3) }));
+                    break;
                 }
                 else
                 {
@@ -2930,7 +2925,7 @@ public static class VSliceExporter
     }
 
     private static float GetEffectiveCamScale(SceneCamera cam) =>
-        cam.Scale > 0f ? Math.Min(cam.Scale, 1.0f) : 1.0f;
+        cam.Scale <= 0f ? 1.0f : cam.UsesNestedPositionFormat ? cam.Scale : Math.Min(cam.Scale, 1.0f); // as EventProcessor.GetCameraScale
 
     private static string BuildFmmEventScript()
     {
@@ -3153,10 +3148,16 @@ class {{clsName}} extends NoteKind {
         Dictionary<string, (int IdleFps, int LoseFps)> iconFpsMap,
         List<ChartEv> startEvents,
         double[]? initCam,
-        List<string> preloadAssets)
+        List<string> preloadAssets,
+        List<SwapPropInfo> offsetAssets)
     {
         var inv = System.Globalization.CultureInfo.InvariantCulture;
         string clsName = ToPascalId(slug) + "Stage";
+        // Per-animation offsets of props and screen-fixed sprites (characters have theirs in their JSON)
+        string offAssetArr = "[" + string.Join(", ", offsetAssets.Select(a => $"'{EscHx(a.AssetPath)}'")) + "]";
+        string offNameArr = "[" + string.Join(", ", offsetAssets.Select(a => "[" + string.Join(", ", a.AnimOffsets.Select(o => $"'{EscHx(o.Name)}'")) + "]")) + "]";
+        string offValueArr = "[" + string.Join(", ", offsetAssets.Select(a => "[" + string.Join(", ", a.AnimOffsets.Select(o =>
+            $"[{o.X.ToString(inv)}, {o.Y.ToString(inv)}, {o.FlipX.ToString(inv)}, {o.FlipY.ToString(inv)}]")) + "]")) + "]";
         string singingArr = singingProps.Count == 0
             ? "[]"
             : "[" + string.Join(", ", singingProps.Select(n => $"'{EscHx(n)}'")) + "]";
@@ -3394,6 +3395,20 @@ class {{clsName}} extends Stage {
   var hudNames:Array<String> = [];
   var hudSprites:Array<FlxSprite> = [];
   var hudStates:Array<Dynamic> = [];
+  var offAssets:Array<String> = {{offAssetArr}};
+  var offAnims:Array<Dynamic> = {{offNameArr}};
+  var offValues:Array<Dynamic> = {{offValueArr}};
+  var offKeys:Array<String> = [];
+  var offKeyAsset:Array<Int> = [];
+  // Only what is on screen is placed every frame: a level can have hundreds of hidden sprites
+  var visDirty:Bool = true;
+  var liveHud:Array<Int> = [];
+  var liveHudKey:Array<Int> = [];
+  var liveProps:Array<Dynamic> = [];
+  var livePropKey:Array<Int> = [];
+  var fixInvZ:Float = 1.0;
+  var fixCx:Float = 640.0;
+  var fixCy:Float = 360.0;
   var extraCharNames:Array<String> = [];
   var extraCharInitIds:Array<String> = [];
   var extraChars:Array<Dynamic> = [];
@@ -3454,6 +3469,87 @@ class {{clsName}} extends Stage {
     super('{{slugEsc}}');
   }
 
+  // FMM moves a sprite by the offset of the animation it plays; the exported position has the first one's.
+  function setOffsetAsset(key:String, asset:String):Void {
+    var ai:Int = offAssets.indexOf(asset);
+    var ki:Int = offKeys.indexOf(key);
+    if (ki >= 0) offKeyAsset[ki] = ai;
+    else if (ai >= 0) {
+      offKeys.push(key);
+      offKeyAsset.push(ai);
+    }
+  }
+
+  function animOffsetOf(ki:Int, obj:Dynamic):Dynamic {
+    var ai:Int = offKeyAsset[ki];
+    if (ai < 0 || obj.animation == null || obj.animation.curAnim == null) return null;
+    var ni:Int = offAnims[ai].indexOf(obj.animation.curAnim.name);
+    return (ni >= 0) ? offValues[ai][ni] : null;
+  }
+
+  function refreshLive():Void {
+    visDirty = false;
+    liveHud = [];
+    liveHudKey = [];
+    liveProps = [];
+    livePropKey = [];
+    for (i in 0...hudSprites.length) {
+      if (hudSprites[i] == null || !hudSprites[i].visible) continue;
+      liveHud.push(i);
+      liveHudKey.push(offKeys.indexOf('hud:' + hudNames[i]));
+    }
+    for (ki in 0...offKeys.length) {
+      if (offKeyAsset[ki] < 0 || offKeys[ki].substr(0, 5) != 'prop:') continue;
+      var obj:Dynamic = getNamedProp(offKeys[ki].substr(5));
+      if (obj == null || !obj.visible) continue;
+      liveProps.push(obj);
+      livePropKey.push(ki);
+    }
+  }
+
+  function placeFixedSprite(i:Int, ki:Int):Void {
+    var spr = hudSprites[i];
+    var st = hudStates[i];
+    if (spr == null || st == null) return;
+    var effSx:Float = st.sx * fixInvZ;
+    var effSy:Float = st.sy * fixInvZ;
+    var px:Float = fixCx + (st.x - fixCx) * fixInvZ;
+    var py:Float = fixCy + (st.y - fixCy) * fixInvZ;
+    if (ki >= 0) {
+      var o:Dynamic = animOffsetOf(ki, spr);
+      if (o != null) {
+        px -= (spr.flipX ? o[2] : o[0]) * effSx;
+        py -= (spr.flipY ? o[3] : o[1]) * effSy;
+      }
+    }
+    spr.setPosition(px, py);
+  }
+
+  // World props: moved with the draw offset, so tweens and events keep using x / y. The first part is what
+  // updateHitbox() does (scale from the top left corner), whatever frame it was last called on.
+  function placeProp(ki:Int, obj:Dynamic):Void {
+    if (ki < 0 || obj == null || obj.scale == null) return;
+    var o:Dynamic = animOffsetOf(ki, obj);
+    var dx:Float = (o == null) ? 0.0 : (obj.flipX ? o[2] : o[0]);
+    var dy:Float = (o == null) ? 0.0 : (obj.flipY ? o[3] : o[1]);
+    obj.offset.set(obj.origin.x * (1.0 - obj.scale.x) + dx * obj.scale.x, obj.origin.y * (1.0 - obj.scale.y) + dy * obj.scale.y);
+  }
+
+  function placeTarget(tKind:String, tName:String):Void {
+    if (tKind == 'hud') {
+      var hi:Int = getHudIndex(tName);
+      if (hi >= 0) placeFixedSprite(hi, offKeys.indexOf('hud:' + tName));
+    } else if (tKind == 'prop') {
+      var ki:Int = offKeys.indexOf('prop:' + tName);
+      if (ki >= 0) placeProp(ki, getNamedProp(tName));
+    }
+  }
+
+  function syncPropOffsets():Void {
+    if (visDirty) refreshLive();
+    for (i in 0...liveProps.length) placeProp(livePropKey[i], liveProps[i]);
+  }
+
   function syncFixedSprites():Void {
     if (hudSprites.length == 0) return;
     var ps = PlayState.instance;
@@ -3472,7 +3568,12 @@ class {{clsName}} extends Stage {
     var invZ:Float = 1.0 / Math.max(0.05, z);
     var cx:Float = (cam != null && cam.width > 0) ? (cam.width * 0.5) : 640.0;
     var cy:Float = (cam != null && cam.height > 0) ? (cam.height * 0.5) : 360.0;
-    for (i in 0...hudSprites.length) {
+    fixInvZ = invZ;
+    fixCx = cx;
+    fixCy = cy;
+    if (visDirty) refreshLive();
+    for (li in 0...liveHud.length) {
+      var i:Int = liveHud[li];
       var spr = hudSprites[i];
       var st = hudStates[i];
       if (spr == null || st == null) continue;
@@ -3481,7 +3582,7 @@ class {{clsName}} extends Stage {
       var effSx:Float = st.sx * invZ;
       var effSy:Float = st.sy * invZ;
       spr.scale.set(effSx, effSy);
-      spr.setPosition(cx + (st.x - cx) * invZ, cy + (st.y - cy) * invZ);
+      placeFixedSprite(i, liveHudKey[li]);
       var fw:Float = (spr.frameWidth > 0) ? spr.frameWidth : 1.0;
       var fh:Float = (spr.frameHeight > 0) ? spr.frameHeight : 1.0;
       spr.width = Math.max(1.0, fw * Math.abs(effSx));
@@ -3564,6 +3665,7 @@ class {{clsName}} extends Stage {
       stageElapsed += event.elapsed;
     }
     syncFixedSprites();
+    syncPropOffsets();
     var ps = PlayState.instance;
     var playerHolding:Bool = (ps != null) ? isStrumHolding(ps.playerStrumline) : false;
     var oppHolding:Bool = (ps != null) ? isStrumHolding(ps.opponentStrumline) : false;
@@ -3958,6 +4060,7 @@ class {{clsName}} extends Stage {
 
   function restoreSprite(obj:Dynamic, key:String, asset:String, extraAssets:Array<String>, isAnim:Bool, startAnim:String, anims:Array<Dynamic>, x:Float, y:Float, sx:Float, sy:Float, flipX:Bool, flipY:Bool, isPixel:Bool, vis:Bool, alpha:Float, r:Int, g:Int, b:Int):Void {
     if (obj == null) return;
+    setOffsetAsset(key, asset);
     FlxTween.cancelTweensOf(obj);
     var isHudKey:Bool = (key != null && key.length >= 4 && key.substr(0, 4) == 'hud:');
     if (swappedSprites.indexOf(key) >= 0) {
@@ -4081,7 +4184,9 @@ class {{clsName}} extends Stage {
     dynSingerSlots = initPlayerSingerSlots.copy();
     setGuiVisible(true);
 {{initSb}}{{extraResetSb}}{{propResetSb}}{{hudResetSb}}    swappedSprites = [];
+    visDirty = true;
     syncFixedSprites();
+    syncPropOffsets();
   }
 
   public override function buildStage():Void {
@@ -4330,6 +4435,7 @@ class {{clsName}} extends Stage {
               var animToPlay:String = (sKind == 'hud' || sKind == 'prop') ? propAnim : charDirs[dir];
               if (sKind == 'hud' || sKind == 'prop') {
                 if (sObj.animation != null) sObj.animation.play(animToPlay, true);
+                placeTarget(sKind, sName);
               } else {
                 try { sObj.playAnimation(animToPlay, true, false); } catch (e:Dynamic) {}
               }
@@ -4531,6 +4637,8 @@ class {{clsName}} extends Stage {
       }
     } else if (kind == 'swapProp') {
       markSwappedSprite(targetKey(v.tKind, v.tName));
+      setOffsetAsset(targetKey(v.tKind, v.tName), v.asset);
+      visDirty = true;
       if (v.isAnim == true) {
         var prevAnim:String = (obj.animation != null && obj.animation.curAnim != null) ? obj.animation.curAnim.name : 'idle';
         obj.frames = loadMultiAtlas(v.asset, v.extraAssets);
@@ -4573,6 +4681,8 @@ class {{clsName}} extends Stage {
       if (v.isPixel != null) obj.antialiasing = (v.isPixel != true);
     } else if (kind == 'vis') {
       obj.visible = (v.val == true);
+      visDirty = true;
+      if (v.val == true && v.tKind == 'hud') syncFixedSprites();
     } else if (kind == 'alpha') {
       var aKey:String = targetKey(v.tKind, v.tName);
       cancelAlphaTween(aKey);
@@ -4693,6 +4803,8 @@ class {{clsName}} extends Stage {
         }
       }
     }
+    // Now, not on the next update: a new pose would show one frame out of place
+    if (v.tKind == 'hud' || v.tKind == 'prop') placeTarget(v.tKind, v.tName);
   }
 
   public override function onSongEvent(scriptEvent):Void {
@@ -4708,8 +4820,9 @@ class {{clsName}} extends Stage {
     private static (string Ease, string? EaseDir) SplitVSliceEase(string? fmmEase)
     {
         string raw = (fmmEase ?? "linear").Trim().ToLowerInvariant();
-        if (raw == "default") return ("expo", "Out");
-        if (raw == "slow") return ("smoothStep", "Out"); // the FlxEase closest to EventProcessor.EaseSlow
+        // FMM has no quad / sine / expo / quart / quint: they move like "default" (FmmEase), closest to expoOut
+        if (raw is "default" or "quad" or "sine" or "expo" or "quart" or "quint") return ("expo", "Out");
+        if (raw == "slow") return ("linear", null); // fast, brakes half way, speeds up: FlxEase has nothing like it
         if (raw == "linear" || raw == "") return ("linear", null);
         string dir = "Out";
         if (raw.EndsWith("inout")) { dir = "InOut"; raw = raw[..^5]; }

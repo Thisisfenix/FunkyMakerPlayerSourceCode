@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -13,6 +14,15 @@ public class HealthBar
     private readonly Texture2D _pixel;
     private readonly SpriteBatch _spriteBatch;
     
+    // Health of the notes, measured in FMM 1.12.9, where the bar goes from 0 to 30. How well a note is hit doesn't matter.
+    public const float HitGain = 0.7f / 30f;
+    public const float MissLoss = 2.5f / 30f;
+    /// <summary>Per second a hold is held (FMM: 0.2 every 0.1 s).</summary>
+    public const float HoldGain = 2f / 30f;
+
+    /// <summary>Adds (or takes) health, within the bar.</summary>
+    public void Add(float amount) => Health = MathHelper.Clamp(Health + amount, 0f, 1f);
+
     // Health and colors
     public float Health { get; set; } = 0.5f;
     public Color OpponentBarColor { get; set; } = new Color(0xFF, 0x00, 0x00);
@@ -36,6 +46,19 @@ public class HealthBar
     private const int THICK_BORDER = 4;
     private const int INNER_BORDER = 2;
     
+    /// <summary>One player on the free-for-all race track (<see cref="Race"/>).</summary>
+    public readonly record struct RaceRunner(string Avatar, string Name, Color Color, float Progress, bool IsLocal, bool Gone);
+
+    /// <summary>
+    /// Free-for-all (online Mirror, fork): instead of the two-sided bar, a track where every player is a
+    /// small round Discord avatar placed by their score (0 = start, 1 = a perfect score, at the flag).
+    /// Null = the normal health bar.
+    /// </summary>
+    public List<RaceRunner>? Race { get; set; }
+
+    /// <summary>Draws a centred letter (avatar fallback: the name's initial): text, centre, colour, height px.</summary>
+    public Action<string, Vector2, Color, float>? RaceInitial { get; set; }
+
     public HealthBar(Texture2D pixel, SpriteBatch spriteBatch)
     {
         _pixel = pixel;
@@ -56,7 +79,7 @@ public class HealthBar
             int targetAnim = opponentLosing ? 1 : 0;
             if (OpponentIcon.CurrentAnimIndex != targetAnim)
                 OpponentIcon.SetAnimation(targetAnim);
-            OpponentIcon.Update(deltaTime, songTime);
+            OpponentIcon.Update(deltaTime);
         }
         
         if (PlayerIcon != null)
@@ -64,7 +87,7 @@ public class HealthBar
             int targetAnim = playerLosing ? 1 : 0;
             if (PlayerIcon.CurrentAnimIndex != targetAnim)
                 PlayerIcon.SetAnimation(targetAnim);
-            PlayerIcon.Update(deltaTime, songTime);
+            PlayerIcon.Update(deltaTime);
         }
         
         // Icon beat bounce (FNF style - bounce on every beat)
@@ -94,9 +117,7 @@ public class HealthBar
         if (Alpha <= 0.001f) return;
 
         // Get HUD settings (adjust for downscroll if needed)
-        var hudSettings = downscroll 
-            ? HudSettings.Instance.GetDownscrollAdjusted(screenHeight) 
-            : HudSettings.Instance;
+        var hudSettings = HudSettings.Instance.ForLevel(downscroll, screenHeight);
         
         // FNF-style health bar dimensions
         int totalBarW = hudSettings.HealthBarSize.X;
@@ -112,6 +133,12 @@ public class HealthBar
         int innerBarX = barX + INNER_BORDER;
         int innerBarY = barY + INNER_BORDER;
         
+        if (Race != null)
+        {
+            DrawRace(hudSettings, barX, barY, totalBarW, totalBarH);
+            return;
+        }
+
         // Calculate bar widths
         int playerW = (int)(Health * barW);
         int enemyW = barW - playerW;
@@ -215,6 +242,111 @@ public class HealthBar
             DrawIcon(PlayerIcon, playerIconX, playerIconY, plrIconSize, flipX: FlipPlayerIcon, _iconBounceScale);
     }
     
+    // ── Free-for-all race track ───────────────────────────────────────────────
+
+    private readonly List<(RaceRunner Runner, float X)> _raceOrder = new();
+    private readonly List<float> _laneEnds = new();
+
+    private void DrawRace(HudSettings hud, int barX, int barY, int totalBarW, int totalBarH)
+    {
+        var gd = _spriteBatch.GraphicsDevice;
+        int innerX = barX + INNER_BORDER, innerY = barY + INNER_BORDER;
+        int barW = totalBarW - INNER_BORDER * 2, barH = totalBarH - INNER_BORDER * 2;
+        // Avatars stay small: a bit taller than the bar (28 px on the default 20 px bar).
+        int d = Math.Clamp((int)(totalBarH * 1.4f), 16, 36);
+        int ring = Math.Max(2, d / 12);
+
+        // Where the local player is: the track fills up to them in their colour.
+        float localProgress = 0f;
+        Color localColor = new Color(0x66, 0xFF, 0x66);
+        foreach (var r in Race!)
+            if (r.IsLocal) { localProgress = Math.Clamp(r.Progress, 0f, 1f); localColor = r.Color; }
+
+        if (hud.HealthBarVisible)
+        {
+            DrawRect(barX - (OUTER_SHADOW - INNER_BORDER), barY - (OUTER_SHADOW - INNER_BORDER),
+                totalBarW + (OUTER_SHADOW - INNER_BORDER) * 2, totalBarH + (OUTER_SHADOW - INNER_BORDER) * 2, Color.Black * 0.5f);
+            DrawRect(barX - (THICK_BORDER - INNER_BORDER), barY - (THICK_BORDER - INNER_BORDER),
+                totalBarW + (THICK_BORDER - INNER_BORDER) * 2, totalBarH + (THICK_BORDER - INNER_BORDER) * 2, Color.Black * 0.9f);
+            DrawRect(barX, barY, totalBarW, totalBarH, new Color(30, 30, 30));
+            // Quarter marks along the track
+            for (int q = 1; q < 4; q++)
+                DrawRect(innerX + barW * q / 4, innerY + barH / 4, 1, barH - barH / 2, Color.White * 0.15f);
+            int fillW = (int)(barW * localProgress);
+            for (int i = 0; i < fillW; i++)
+            {
+                float t = (float)i / barW;
+                DrawRect(innerX + i, innerY, 1, barH, Color.Lerp(localColor * 0.5f, localColor * 1.05f, t));
+            }
+            DrawRect(innerX, innerY, barW, 1, Color.White * 0.2f);
+            DrawFlag(innerX + barW, barY, d);
+        }
+
+        // Order along the track; avatars that would overlap move to a lane above / below the bar.
+        _raceOrder.Clear();
+        foreach (var r in Race!)
+        {
+            float x = innerX + d / 2f + Math.Clamp(r.Progress, 0f, 1f) * (barW - d);
+            _raceOrder.Add((r, x));
+        }
+        _raceOrder.Sort((a, b) => a.X.CompareTo(b.X));
+        _laneEnds.Clear();
+        float centerY = barY + totalBarH / 2f;
+        float[] laneOffsets = { 0f, -0.8f * d, 0.8f * d };
+        var placed = new List<(RaceRunner Runner, Vector2 Pos)>(_raceOrder.Count);
+        for (int lane = 0; lane < laneOffsets.Length; lane++) _laneEnds.Add(float.NegativeInfinity);
+        foreach (var (r, x) in _raceOrder)
+        {
+            int lane = -1;
+            for (int l = 0; l < _laneEnds.Count; l++)
+                if (x - _laneEnds[l] >= d + ring) { lane = l; break; }
+            if (lane < 0)
+            {
+                lane = 0; // all lanes busy here: the one whose last avatar is furthest back
+                for (int l = 1; l < _laneEnds.Count; l++) if (_laneEnds[l] < _laneEnds[lane]) lane = l;
+            }
+            _laneEnds[lane] = x;
+            placed.Add((r, new Vector2(x, centerY + laneOffsets[lane])));
+        }
+
+        // Players who left first (faded), then everyone else, the local player on top.
+        float bounce = 1f + (_iconBounceScale - 1f) * 0.5f;
+        for (int pass = 0; pass < 3; pass++)
+            foreach (var (r, pos) in placed)
+            {
+                int want = r.Gone ? 0 : r.IsLocal ? 2 : 1;
+                if (want != pass) continue;
+                float alpha = r.Gone ? 0.35f : 1f;
+                int size = (int)(d * (r.Gone ? 1f : bounce));
+                var outer = new Rectangle((int)(pos.X - size / 2f) - ring, (int)(pos.Y - size / 2f) - ring, size + ring * 2, size + ring * 2);
+                var circle = Multiplayer.AvatarCache.Circle(gd);
+                if (r.IsLocal)
+                {
+                    var halo = outer;
+                    halo.Inflate(ring, ring);
+                    _spriteBatch.Draw(circle, halo, Faded(Color.White * alpha));
+                }
+                _spriteBatch.Draw(circle, outer, Faded((r.Gone ? Color.Gray : r.Color) * alpha));
+                var inner = new Rectangle(outer.X + ring, outer.Y + ring, size, size);
+                Multiplayer.AvatarCache.Instance.Draw(_spriteBatch, gd, r.Avatar, inner, r.Color, r.Name,
+                    RaceInitial == null ? null : (t, c, col, px) => RaceInitial(t, c, Faded(col), px), alpha * Alpha);
+            }
+    }
+
+    /// <summary>A small flag at the end of the track (the perfect score).</summary>
+    private void DrawFlag(int x, int barY, int d)
+    {
+        int poleH = (int)(d * 1.25f), poleW = Math.Max(2, d / 12);
+        int top = barY - poleH + d / 4;
+        DrawRect(x - poleW / 2, top, poleW, poleH + d / 2, new Color(230, 230, 230));
+        int flagW = (int)(d * 0.7f), flagH = (int)(d * 0.5f);
+        for (int row = 0; row < flagH; row++)
+        {
+            float t = 1f - Math.Abs(row - flagH / 2f) / (flagH / 2f); // triangle pointing right
+            DrawRect(x + poleW / 2, top + row, Math.Max(1, (int)(flagW * t)), 1, new Color(255, 68, 136));
+        }
+    }
+
     /// <summary>
     /// Resets beat bounce animation.
     /// </summary>

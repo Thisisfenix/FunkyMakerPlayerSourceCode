@@ -14,7 +14,7 @@ namespace FunkyMakerPlayer.Managers;
 /// non-selectable section headers. A search box (type anywhere on desktop, tap on touch) filters
 /// every tab at once. Supports focus-based keyboard adjustment and full mouse interaction.
 /// </summary>
-public class SettingsManager
+public partial class SettingsManager
 {
     public enum SettingKind
     {
@@ -70,14 +70,13 @@ public class SettingsManager
     private const int OsuTab = 5;
     private const int ControlsTab = 6;
 
-    private static readonly Color Accent = new(0xFF, 0x44, 0x88);
     private static readonly Color FocusAccent = new(255, 200, 60);
     private static readonly Color LockedColor = new(255, 150, 90);
 
     // Scroll & mouse hit-test state (updated during Draw)
     private bool _followSelectionScroll = true;
     private int _lastItemCount = 8;
-    private readonly Rectangle[] _tabRects = new Rectangle[TabNames.Length];
+    private readonly Rectangle[] _tabRects = new Rectangle[Math.Max(TabNames.Length, OnlineTabNames.Length)];
     private Rectangle _backBtnRect = Rectangle.Empty;
     private bool _backBtnHovered = false;
     private int _hoveredTab = -1;
@@ -115,6 +114,11 @@ public class SettingsManager
         _captureAction = null;
         _search = "";
         UnfocusSearch();
+        // The online settings are opened on purpose (Open); anything else opens the game's
+        OnlineMode = false;
+        CurrentTab = 0;
+        Selection = 0;
+        ScrollOffset = 0f;
     }
 
     public void Unfocus()
@@ -155,13 +159,13 @@ public class SettingsManager
 
     // ── Tab Navigation ───────────────────────────────────────────────────────
 
-    public void NextTab() => SetTab((CurrentTab + 1) % TabNames.Length);
+    public void NextTab() => SetTab((CurrentTab + 1) % Tabs.Length);
 
-    public void PrevTab() => SetTab((CurrentTab - 1 + TabNames.Length) % TabNames.Length);
+    public void PrevTab() => SetTab((CurrentTab - 1 + Tabs.Length) % Tabs.Length);
 
     public void SetTab(int tabIndex)
     {
-        if (tabIndex < 0 || tabIndex >= TabNames.Length) return;
+        if (tabIndex < 0 || tabIndex >= Tabs.Length) return;
         if (IsSearching) _search = "";   // picking a tab leaves the search results
         UnfocusSearch();
         IsFocused = false;
@@ -328,7 +332,7 @@ public class SettingsManager
     {
         string[] terms = Fold(_search).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var tabRows = new List<SettingItem>();
-        for (int tab = 0; tab < TabNames.Length; tab++)
+        for (int tab = 0; tab < Tabs.Length; tab++)
         {
             tabRows.Clear();
             // Rows hidden by another option are listed too, locked, with the reason
@@ -345,13 +349,13 @@ public class SettingsManager
                     continue;
                 }
                 string label = item.Label.Trim();
-                string hay = Fold($"{label} {section} {TabNames[tab]} {item.Description}");
+                string hay = Fold($"{label} {section} {Tabs[tab]} {item.Description}");
                 bool all = true;
                 foreach (var t in terms)
                     if (!hay.Contains(t)) { all = false; break; }
                 if (!all) continue;
 
-                string group = section.Length > 0 ? $"{TabNames[tab]}  -  {section}" : TabNames[tab];
+                string group = section.Length > 0 ? $"{Tabs[tab]}  -  {section}" : Tabs[tab];
                 if (group != shownGroup)
                 {
                     entries.Add(Header(group));
@@ -404,6 +408,11 @@ public class SettingsManager
 
     private void BuildEntriesFor(int tab, Game1? game, List<SettingItem> entries)
     {
+        if (OnlineMode)
+        {
+            BuildOnlineEntries(tab, entries);
+            return;
+        }
         switch (tab)
         {
             case GameplayTab: BuildGameplayEntries(game, entries); break;
@@ -449,6 +458,15 @@ public class SettingsManager
         Value = value,
         Kind = SettingKind.Action,
         LockedReason = "Can't be changed during an online match.",
+    };
+
+    /// <summary>A row Modern Input decides while it is on (Android).</summary>
+    private static SettingItem LockedByModernInput(string label, string value) => new SettingItem
+    {
+        Label = label,
+        Value = value,
+        Kind = SettingKind.Action,
+        LockedReason = "Set by Modern Input (GAMEPLAY > Input). Turn it off to change this: your own choice comes back then.",
     };
 
     // ── Rows that depend on another option ──────────────────────────────────
@@ -548,14 +566,23 @@ public class SettingsManager
     {
         Add(entries, Header("Scrolling"));
 
-        Add(entries, Toggle("Downscroll", NoteRenderer.Downscroll,
-            "Your arrows sit at the bottom of the screen and the notes fall down to them. OFF: the arrows are at the top and the notes rise.",
-            () => NoteRenderer.Downscroll = !NoteRenderer.Downscroll));
+        if (Game1.ModernTouchInput && OperatingSystem.IsAndroid())
+        {
+            // Modern Input places the arrows itself (FNF Mobile layout)
+            Add(entries, LockedByModernInput("Downscroll", "ON"));
+            Add(entries, LockedByModernInput("Middlescroll", "OFF"));
+        }
+        else
+        {
+            Add(entries, Toggle("Downscroll", NoteRenderer.DownscrollSetting,
+                "Your arrows sit at the bottom of the screen and the notes fall down to them. OFF: the arrows are at the top and the notes rise.",
+                () => NoteRenderer.Downscroll = !NoteRenderer.DownscrollSetting));
 
-        Add(entries, Toggle("Middlescroll", NoteRenderer.Midlescroll,
-            "Puts your arrows in the middle of the screen. The opponent's arrows are split to both sides of yours.",
-            () => NoteRenderer.Midlescroll = !NoteRenderer.Midlescroll,
-            () => new SettingsActionResult { NeedsStrumlineReposition = true, NeedsSave = true }));
+            Add(entries, Toggle("Middlescroll", NoteRenderer.Midlescroll,
+                "Puts your arrows in the middle of the screen. The opponent's arrows are split to both sides of yours.",
+                () => NoteRenderer.Midlescroll = !NoteRenderer.Midlescroll,
+                () => new SettingsActionResult { NeedsStrumlineReposition = true, NeedsSave = true }));
+        }
 
         Add(entries, new SettingItem
         {
@@ -576,6 +603,12 @@ public class SettingsManager
         Add(entries, Toggle("Ghost Tapping", NoteRenderer.GhostTapping,
             "ON: pressing a key when there is no note to hit does nothing. OFF: every press that doesn't hit a note counts as a miss.",
             () => NoteRenderer.GhostTapping = !NoteRenderer.GhostTapping));
+
+        #if ANDROID
+        Add(entries, Toggle("Modern Input", Game1.ModernTouchInput,
+            "Like FNF Mobile: your arrows are big at the bottom centre and you tap the arrows themselves (each has a touch area around it, from the top of the screen to the bottom). The opponent's arrows go small to the top left. Downscroll and Middlescroll are set by this, and the HUD editor's arrow positions are not used. OFF: the classic layout, and the screen is split into 4 equal touch parts.",
+            () => Game1.ModernTouchInput = !Game1.ModernTouchInput));
+        #endif
 
         Add(entries, Header("Breaks"));
 
@@ -1393,7 +1426,7 @@ public class SettingsManager
         _backBtnHovered = _backBtnRect != Rectangle.Empty && _backBtnRect.Contains(pos);
 
         _hoveredTab = -1;
-        for (int i = 0; i < _tabRects.Length; i++)
+        for (int i = 0; i < Tabs.Length; i++)
         {
             if (_tabRects[i] != Rectangle.Empty && _tabRects[i].Contains(pos))
             {
@@ -1574,7 +1607,9 @@ public class SettingsManager
         for (int y = 0; y < screenHeight; y += 4)
         {
             float factor = (float)y / screenHeight;
-            Color bgColor = Color.Lerp(new Color(8, 8, 15), new Color(12, 12, 22), factor) * 0.95f;
+            Color bgColor = (OnlineMode
+                ? Color.Lerp(new Color(10, 12, 24), new Color(14, 16, 30), factor)
+                : Color.Lerp(new Color(8, 8, 15), new Color(12, 12, 22), factor)) * (OnlineMode ? 1f : 0.95f);
             DrawRect(spriteBatch, pixel, 0, y, screenWidth, 4, bgColor);
         }
 
@@ -1586,17 +1621,20 @@ public class SettingsManager
         for (int y = 0; y < headerH; y++)
         {
             float factor = (float)y / headerH;
-            Color barColor = Color.Lerp(new Color(20, 12, 30), new Color(12, 12, 20), factor);
+            Color barColor = OnlineMode
+                ? Color.Lerp(new Color(12, 24, 40), new Color(12, 14, 26), factor)
+                : Color.Lerp(new Color(20, 12, 30), new Color(12, 12, 20), factor);
             DrawRect(spriteBatch, pixel, 0, y, screenWidth, 1, barColor);
         }
 
         // Title with shadow
         int titleSize = Math.Max(16, (int)(48 * scaleFactor));
         float titleX = 22 * scaleFactor;
-        Vector2 titleSz = Measure(font, fr, "SETTINGS", titleSize);
+        string title = OnlineMode ? "ONLINE SETTINGS" : "SETTINGS";
+        Vector2 titleSz = Measure(font, fr, title, titleSize);
         float titleY = Math.Max(0f, (tabY - titleSz.Y) / 2f);
-        Text(spriteBatch, font, fr, "SETTINGS", new Vector2(titleX + 2, titleY + 2), Color.Black * 0.5f, titleSize);
-        Text(spriteBatch, font, fr, "SETTINGS", new Vector2(titleX, titleY), Accent, titleSize);
+        Text(spriteBatch, font, fr, title, new Vector2(titleX + 2, titleY + 2), Color.Black * 0.5f, titleSize);
+        Text(spriteBatch, font, fr, title, new Vector2(titleX, titleY), Accent, titleSize);
 
         // Top-right clickable back button
         // Touch: a bigger "< BACK" (the button read "ESC: Back" and was 26 px tall at 720p).
@@ -1621,12 +1659,12 @@ public class SettingsManager
             backBtnX - 16 * scaleFactor, tabY, scaleFactor);
 
         // ── Draw Tabs ─────────────────────────────────────────────────────────
-        int tabCount = TabNames.Length;
+        int tabCount = Tabs.Length;
         float tabW = screenWidth / (float)tabCount;
 
         // One text size for every tab: the largest at which the longest name still fits
         int tabTextSize = Math.Max(10, (int)(24 * scaleFactor));
-        foreach (var name in TabNames)
+        foreach (var name in Tabs)
             tabTextSize = FitSize(font, fr, name, tabTextSize, 9, tabW - 14 * scaleFactor);
 
         for (int i = 0; i < tabCount; i++)
@@ -1655,7 +1693,7 @@ public class SettingsManager
             if (i < tabCount - 1)
                 DrawRect(spriteBatch, pixel, (int)(tx + tabW) - 1, tabY, 1, tabH, Color.Black * 0.3f);
 
-            string tabName = TabNames[i];
+            string tabName = Tabs[i];
             Color tabColor = isSelected ? Color.White : (isHovered ? Color.White * 0.9f : Color.White * 0.65f);
             Vector2 measure = Measure(font, fr, tabName, tabTextSize);
             var tabPos = new Vector2(tx + tabW / 2f - measure.X / 2f, tabY + tabH / 2f - measure.Y / 2f);
@@ -1936,7 +1974,7 @@ public class SettingsManager
             }
 
             Color textColor = focused ? new Color(255, 235, 150) : (sel ? Color.White : Color.White * 0.78f);
-            Color valueColor = focused ? Color.Gold : (sel ? new Color(0xFF, 0xAA, 0xDD) : new Color(0xAA, 0xAA, 0xBB));
+            Color valueColor = focused ? Color.Gold : (sel ? SelectedValueColor : new Color(0xAA, 0xAA, 0xBB));
             if (item.LockedReason != null)
             {
                 // Locked: dimmed, value in the locked colour

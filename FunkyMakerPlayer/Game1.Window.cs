@@ -106,13 +106,20 @@ public partial class Game1
 #endif
     }
 
-    private (Rectangle bounds, float scale) ComputeLetterbox(int targetW, int targetH)
+    /// <summary>
+    /// Where the game picture goes in a window of this size. Watching a replay (fork) keeps a strip
+    /// at the bottom for its controls (<see cref="ReplayStripPixels"/>), so the picture is fitted
+    /// above it; every pointer mapping uses this too, so clicks follow. <paramref name="withReplayStrip"/>
+    /// false: the full window (sizing the render target, which mustn't change while the strip slides).
+    /// </summary>
+    private (Rectangle bounds, float scale) ComputeLetterbox(int targetW, int targetH, bool withReplayStrip = true)
     {
-        float scale = Math.Min((float)targetW / _rtWidth, (float)targetH / _rtHeight);
+        int availH = withReplayStrip ? Math.Max(1, targetH - ReplayStripPixels(targetH)) : targetH;
+        float scale = Math.Min((float)targetW / _rtWidth, (float)availH / _rtHeight);
         int dstW = (int)(_rtWidth * scale);
         int dstH = (int)(_rtHeight * scale);
         int dstX = (targetW - dstW) / 2;
-        int dstY = (targetH - dstH) / 2;
+        int dstY = (availH - dstH) / 2;
         return (new Rectangle(dstX, dstY, dstW, dstH), scale);
     }
 
@@ -143,7 +150,7 @@ public partial class Game1
         {
             var (dst, s) = ComputeLetterbox(
                 GraphicsDevice.PresentationParameters.BackBufferWidth,
-                GraphicsDevice.PresentationParameters.BackBufferHeight);
+                GraphicsDevice.PresentationParameters.BackBufferHeight, withReplayStrip: false);
             if (dst.Width > 0 && dst.Height > 0 && s > 0f)
                 scale = s;
             if (_maxTexForUpscale <= 0) _maxTexForUpscale = GetGpuMaxTextureSize();

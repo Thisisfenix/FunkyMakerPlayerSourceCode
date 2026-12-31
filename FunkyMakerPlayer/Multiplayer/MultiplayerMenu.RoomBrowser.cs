@@ -9,9 +9,10 @@ using Microsoft.Xna.Framework.Input;
 namespace FunkyMakerPlayer.Multiplayer
 {
     /// <summary>
-    /// Room browser (fork): replaces QUICK PLAY / PRIVATE ROOM. A vertical list of rooms with a name
-    /// search, a "hide password rooms" checkbox and CREATE ROOM. Each card: lock / open, name, mode,
-    /// song being played (with stars), host, a square per player (hover = name) and players / max.
+    /// Room browser (fork): replaces QUICK PLAY / PRIVATE ROOM. A sidebar (CREATE ROOM, name search,
+    /// "hide password rooms", Refresh; 2026-12-23, was a top bar) and a vertical list of rooms. Each card:
+    /// lock / open, name, mode, song being played (with stars), host, a square per player (hover = name)
+    /// and players / max. ESC goes back to the online hub and stays connected (it used to disconnect).
     /// </summary>
     public partial class MultiplayerMenu
     {
@@ -105,11 +106,7 @@ namespace FunkyMakerPlayer.Multiplayer
                 return;
             }
             if (IsKeyPressed(kb, Keys.Escape) || IsRectClicked(mouse, _backButtonRect))
-            {
-                NetworkManager.Instance.EnableAutoReconnect(false);
-                NetworkManager.Instance.Disconnect();
-                TransitionToState(MenuState.MainMenu);
-            }
+                TransitionToState(MenuState.MainMenu); // the hub; leaving the online menu disconnects
         }
 
         private void AdjustRoomListScroll(int count)
@@ -187,31 +184,33 @@ namespace FunkyMakerPlayer.Multiplayer
             _clickableAreas.Clear();
             _holderSquares.Clear();
             float uiScale = GetUiScale(sw, sh);
-            int headerBottom = DrawScreenHeader(sb, font, pixel, sw, uiScale, "ONLINE ROOMS",
-                "Join a room, or create your own", ACCENT_PRIMARY, "ESC  Disconnect");
-            DrawPlayerIdentityChip(sb, font, pixel, Px(24, uiScale, 12), Px(18, uiScale, 10), uiScale);
+            int headerBottom = DrawScreenHeader(sb, font, pixel, sw, uiScale, "ROOMS",
+                "Join a room, or create your own", HUB_ROOMS, FunkyMakerPlayer.UI.PointerInput.BackLabel);
             int footerY = DrawFooterBar(sb, font, pixel, sw, sh, uiScale,
-                "UP/DOWN: Select  |  ENTER: Join  |  ESC: Disconnect");
+                "UP/DOWN: Select  |  ENTER: Join  |  ESC: Back");
 
             int margin = Px(28, uiScale, 14);
-            int barY = headerBottom + Px(8, uiScale);
+            int top = headerBottom + Px(8, uiScale);
             int barH = Px(40, uiScale, 30);
-            int x = margin, w = sw - margin * 2;
+            int gapY = Px(12, uiScale, 8);
 
-            // Top bar: search | hide password rooms | refresh | create
-            int createW = Px(190, uiScale, 140);
-            var createRect = new Rectangle(x + w - createW, barY, createW, barH);
+            // Sidebar: create | search | hide password rooms | refresh
+            int sideW = ClampUi(Px(250, uiScale), 170, sw / 3);
+            int sx = margin;
+            int sy = top;
+            var createRect = new Rectangle(sx, sy, sideW, (int)(barH * 1.5f));
             DrawRoomButton(sb, font, pixel, uiScale, "create", createRect, "+  CREATE ROOM", ACCENT_SUCCESS, strong: true);
-            int refreshW = Px(110, uiScale, 84);
-            var refreshRect = new Rectangle(createRect.X - Px(10, uiScale) - refreshW, barY, refreshW, barH);
-            DrawRoomButton(sb, font, pixel, uiScale, "refresh", refreshRect, "Refresh", ACCENT_WARNING);
-            var cb = DrawCheckbox(sb, font, pixel, uiScale, "hidepw", x, barY, barH, "Hide password rooms", _hidePasswordRooms);
-            int searchX = cb.Right + Px(16, uiScale);
-            var searchRect = new Rectangle(searchX, barY, Math.Max(Px(160, uiScale), refreshRect.X - Px(16, uiScale) - searchX), barH);
-            DrawTextBox(sb, font, pixel, uiScale, "search", searchRect, _roomSearch, "Search rooms by name...");
+            sy = createRect.Bottom + gapY * 2;
+            DrawTextBox(sb, font, pixel, uiScale, "search", new Rectangle(sx, sy, sideW, barH), _roomSearch, "Search rooms...");
+            sy += barH + gapY;
+            DrawCheckbox(sb, font, pixel, uiScale, "hidepw", sx, sy, barH, "Hide password rooms", _hidePasswordRooms);
+            sy += barH + gapY;
+            DrawRoomButton(sb, font, pixel, uiScale, "refresh", new Rectangle(sx, sy, sideW, barH), "Refresh", ACCENT_WARNING);
 
             // List
-            int listY = barY + barH + Px(14, uiScale);
+            int x = sx + sideW + Px(20, uiScale, 10);
+            int w = sw - margin - x;
+            int listY = top;
             int listH = Math.Max(120, footerY - listY - Px(12, uiScale));
             DrawPanel(sb, pixel, x, listY, w, listH, BG_MEDIUM, BORDER_SUBTLE, 1);
             var rooms = FilteredRooms();

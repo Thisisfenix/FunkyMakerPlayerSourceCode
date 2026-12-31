@@ -190,16 +190,8 @@ public class GameOverOverlay
     
     private void DrawStatsPanel(int sw, int sh, NoteRenderer renderer, float alpha)
     {
-        // Calculate accuracy using FNF rating system
-        int totalNotes = renderer.Sicks + renderer.Goods + renderer.Bads + renderer.Shits + renderer.Misses;
-        float acc = 100f;
-        if (totalNotes > 0)
-        {
-            float weightedHits = (renderer.Sicks * 1.0f) + (renderer.Goods * 0.75f) + 
-                               (renderer.Bads * 0.5f) + (renderer.Shits * 0.25f);
-            acc = (weightedHits / totalNotes) * 100f;
-        }
-        
+        float acc = renderer.Accuracy;
+
         float panelW = 420f;  // Wider to fit more stats
         float panelH = 130f;  // Taller for ratings breakdown
         float panelX = sw / 2f - panelW / 2f;
@@ -238,7 +230,7 @@ public class GameOverOverlay
         // Ratings breakdown (compact)
         _spriteBatch.DrawUiString(_font, "Ratings",
             new Vector2(col2, row2), Color.White * 0.5f * alpha, 0f, Vector2.Zero, ss * 0.7f, SpriteEffects.None, 0f);
-        string ratings = $"S:{renderer.Sicks} G:{renderer.Goods} B:{renderer.Bads} Sh:{renderer.Shits}";
+        string ratings = $"S:{renderer.Sicks} G:{renderer.Goods} B:{renderer.Bads}" + (renderer.LegacyRules ? $" Sh:{renderer.Shits}" : "");
         _spriteBatch.DrawUiString(_font, ratings,
             new Vector2(col2, row2 + 14f), new Color(150, 200, 255) * alpha, 0f, Vector2.Zero, ss * 0.7f, SpriteEffects.None, 0f);
     }

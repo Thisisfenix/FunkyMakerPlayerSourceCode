@@ -82,6 +82,7 @@ namespace FunkyMakerPlayer.Editors.Chart
         private readonly bool _ownsPreviewTextures;
         private Dictionary<string, List<Texture2D>> _previewTexCache = new(StringComparer.OrdinalIgnoreCase);
         private SpriteAnimator?[] _previewAnimators = Array.Empty<SpriteAnimator?>();
+        private readonly CharacterSing _previewSing = new();
         private EventProcessor? _previewEvents;
         private CameraManager? _previewCameraManager;
         private RenderTarget2D? _previewTarget;
@@ -1736,6 +1737,13 @@ namespace FunkyMakerPlayer.Editors.Chart
             return Math.Max(maxSec, TimeUnitsToSeconds(GetMaxTimeUnits()));
         }
 
+        /// <summary>Dev harness (FMP_OPEN=chart:&lt;seconds&gt;): plays from there.</summary>
+        internal void DevPlayFrom(float seconds)
+        {
+            _scrollY = SecondsToTimeUnits(seconds);
+            if (!_isPlaying) TogglePlayPause();
+        }
+
         private void TogglePlayPause()
         {
             _isPlaying = !_isPlaying;
@@ -1878,7 +1886,7 @@ namespace FunkyMakerPlayer.Editors.Chart
                             strumCrossed = true;
                             anyHeadCrossed = true;
                             if (_previewInitialized && _previewLevel != null)
-                                FnmmSceneRenderer.TriggerCharacterSing(_previewLevel, _previewAnimators, sl, lane, currSec, endSec);
+                                _previewSing.Note(sl, lane, durSec > 0.001f ? endSec : -1f);
                         }
                         else if (inHold)
                         {
@@ -1886,7 +1894,7 @@ namespace FunkyMakerPlayer.Editors.Chart
                             _characterSingLane[sl] = lane;
                             _receptorPressTime[sl, lane] = Math.Max(_receptorPressTime[sl, lane], 0.08f);
                             if (_previewInitialized && _previewLevel != null)
-                                ExtendPreviewHoldSing(sl, lane, currSec, endSec);
+                                _previewSing.Hold(sl, lane, endSec);
                         }
                     }
                 }
@@ -1899,36 +1907,7 @@ namespace FunkyMakerPlayer.Editors.Chart
                 PlayHitsound();
         }
 
-        private void ExtendPreviewHoldSing(int sl, int lane, float songTime, float holdEnd)
-        {
-            if (_previewLevel == null) return;
-            var objs = _previewLevel.Scene.Objects;
-            for (int j = 0; j < objs.Count && j < _previewAnimators.Length; j++)
-            {
-                if ((int)objs[j].StrumLine != sl) continue;
-                var anim = _previewAnimators[j];
-                if (anim == null || anim.IsSetByEvent) continue;
-                if (anim.CurrentAnimIndex == objs[j].SingAnimFor(lane, anim.AnimCount))
-                    anim.HoldUntil = Math.Max(anim.HoldUntil, holdEnd);
-                else
-                    FnmmSceneRenderer.TriggerCharacterSing(_previewLevel, _previewAnimators, sl, lane, songTime, holdEnd);
-            }
-        }
-
         private void MarkPreviewDirty() => _previewNeedsSeek = true;
-
-        private void ResetPreviewAnimatorsToIdle()
-        {
-            if (_previewLevel == null) return;
-            var objs = _previewLevel.Scene.Objects;
-            for (int i = 0; i < _previewAnimators.Length && i < objs.Count; i++)
-            {
-                var anim = _previewAnimators[i];
-                if (anim == null) continue;
-                anim.HoldUntil = -1f;
-                anim.SetAnimation(SpriteAnimator.IdleAnim, setByEvent: false);
-            }
-        }
 
         private void SyncPreviewToTime(float targetSec)
         {
@@ -1939,10 +1918,10 @@ namespace FunkyMakerPlayer.Editors.Chart
             _previewLevel.Data.Bpm = _level.Data.Bpm;
             float bpm = _level.Data.EffectiveBpm;
 
-            ResetPreviewAnimatorsToIdle();
             _previewCameraManager?.Reset();
             _previewEvents.SeekTo(clamped);
-            _previewEvents.Update(clamped, 5.0f);
+            _previewEvents.Update(clamped, 0f); // SeekTo already left tweens and camera moves where they are at this time
+            _previewSing.Seek(_previewLevel, _previewAnimators, clamped);
 
             // Restore note-driven poses near targetSec so scrubbed stops show characters singing!
             int slCount = Math.Min(_level.Data.Strumlines.Count, MAX_STRUMLINES);
@@ -1972,18 +1951,14 @@ namespace FunkyMakerPlayer.Editors.Chart
 
                 if (bestLane >= 0)
                 {
-                    FnmmSceneRenderer.TriggerCharacterSing(_previewLevel, _previewAnimators, sl, bestLane, clamped, bestEnd);
+                    _previewSing.Note(sl, bestLane, bestEnd);
                     _characterSingTime[sl] = SING_ANIM_DURATION;
                     _characterSingLane[sl] = bestLane;
                 }
             }
 
-            foreach (var anim in _previewAnimators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(0.016f, clamped);
-            }
+            SetPreviewBpm(bpm);
+            _previewSing.Apply(_previewLevel, _previewAnimators, clamped);
 
             _previewLastSeekTime = clamped;
             _previewNeedsSeek = false;
@@ -1996,15 +1971,12 @@ namespace FunkyMakerPlayer.Editors.Chart
 
             float bpm = _level.Data.EffectiveBpm;
             _previewLevel.Data.Bpm = _level.Data.Bpm;
+            _previewSing.Apply(_previewLevel, _previewAnimators, songTime);
             _previewEvents.Update(songTime, dt);
             _previewCameraManager?.UpdateBeatZoom((int)MathF.Floor(currentBeat), dt);
 
-            foreach (var anim in _previewAnimators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(dt, songTime);
-            }
+            SetPreviewBpm(bpm);
+            CharacterSing.Advance(_previewAnimators, dt);
 
             _previewLastSeekTime = songTime;
             _previewNeedsSeek = false;
@@ -2022,14 +1994,16 @@ namespace FunkyMakerPlayer.Editors.Chart
                 return;
             }
 
-            // Keep idle loops breathing gently at paused timestamp (notes holding keeps sing pose via HoldUntil >= _previewLastSeekTime)
+            // Keep idle loops breathing gently at paused timestamp (a held note keeps its pose)
             float bpm = _level.Data.EffectiveBpm;
+            SetPreviewBpm(bpm);
+            CharacterSing.Advance(_previewAnimators, dt);
+        }
+
+        private void SetPreviewBpm(float bpm)
+        {
             foreach (var anim in _previewAnimators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(dt, _previewLastSeekTime);
-            }
+                if (anim != null) anim.Bpm = bpm;
         }
 
         // ── Layout ───────────────────────────────────────────────────────────
@@ -3233,27 +3207,27 @@ namespace FunkyMakerPlayer.Editors.Chart
                 if (_previewCameraMode == -2)
                 {
                     var (fx, fy, fscale) = FnmmSceneRenderer.ComputeFitCamera(_previewLevel, _previewAnimators);
-                    var fitCam = new CameraState { X = fx, Y = fy, Scale = fscale };
+                    var fitCam = new CameraState { X = fx, Y = fy, Scale = fscale, Vertical = !_previewLevel.Scene.Landscape };
                     _previewEvents.Camera.X = fx;
                     _previewEvents.Camera.Y = fy;
                     _previewEvents.Camera.Scale = fscale;
                     tempOverride = true;
-                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, fitCam, hasCameraEvents: true);
+                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, fitCam, freeView: true);
                 }
                 else if (_previewCameraMode >= 0 && _previewCameraMode < _previewLevel.Scene.Cameras.Count)
                 {
                     var c = _previewLevel.Scene.Cameras[_previewCameraMode];
                     float cScale = c.Scale > 0.01f ? c.Scale : 1f;
-                    var manualCam = new CameraState { X = (float)c.X, Y = (float)c.Y, Scale = cScale };
+                    var manualCam = new CameraState { X = (float)c.X, Y = (float)c.Y, Scale = cScale, Vertical = !_previewLevel.Scene.Landscape };
                     _previewEvents.Camera.X = (float)c.X;
                     _previewEvents.Camera.Y = (float)c.Y;
                     _previewEvents.Camera.Scale = cScale;
                     tempOverride = true;
-                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, manualCam, hasCameraEvents: true);
+                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, manualCam);
                 }
                 else
                 {
-                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, _previewEvents.Camera, _previewEvents.HasCameraEvents);
+                    camMatrix = _previewCameraManager.BuildCameraMatrix(_previewTargetW, _previewTargetH, _previewEvents.Camera);
                 }
 
                 FnmmSceneRenderer.DrawSceneOrdered(sb, _previewLevel, _previewAnimators, _previewEvents, _previewCameraManager,

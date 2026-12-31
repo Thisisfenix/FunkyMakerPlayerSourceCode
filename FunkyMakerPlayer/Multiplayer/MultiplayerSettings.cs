@@ -43,6 +43,8 @@ namespace FunkyMakerPlayer.Multiplayer
 #else
             string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string appFolder = Path.Combine(appData, "FunkyMakerPlayer");
+            // FMP_STORAGE=<folder> (dev harness): tests don't touch the real scores and replays
+            if (Environment.GetEnvironmentVariable("FMP_STORAGE") is { Length: > 0 } dev) appFolder = dev;
 #endif
             if (!Directory.Exists(appFolder))
                 Directory.CreateDirectory(appFolder);

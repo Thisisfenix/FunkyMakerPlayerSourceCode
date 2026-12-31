@@ -24,6 +24,7 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
         private readonly Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>> _spriteCache = new(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, List<Texture2D>> _texCache = new(StringComparer.OrdinalIgnoreCase);
         private SpriteAnimator?[] _animators = Array.Empty<SpriteAnimator?>();
+        private readonly CharacterSing _sing = new();
         private EventProcessor? _previewEvents;
         private CameraManager? _previewCam;
         private RenderTarget2D? _previewTarget;
@@ -102,8 +103,8 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             {
                 var n = _allNotes[idx++];
                 if (n.Sec <= prev) continue;
-                FnmmSceneRenderer.TriggerCharacterSing(_previewLevel, _animators, n.Sl, n.Lane, cur, n.End > n.Sec ? n.End : -1f);
-                if (n.Press >= 0) _previewEvents.FireActionPack(n.Press, n.Sec);
+                _sing.Note(n.Sl, n.Lane, n.End > n.Sec ? n.End : -1f);
+                if (n.Press >= 0) _previewEvents.FireActionPack(n.Press);
                 if (n.Sl != lastSl) { _previewEvents.NotifyNoteHit(n.Sl); lastSl = n.Sl; }
             }
             return idx;
@@ -126,25 +127,15 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             }
             else
             {
-                foreach (var anim in _animators)
-                {
-                    if (anim == null) continue;
-                    anim.HoldUntil = -1f;
-                    anim.SetAnimation(SpriteAnimator.IdleAnim, setByEvent: false);
-                }
                 _previewCam!.Reset(quiet: true);
 
                 float t0 = Math.Max(0f, t - PREROLL);
                 _previewEvents!.SeekTo(t0);
-                _previewEvents.Update(t0, 5f);
+                _previewEvents.Update(t0, 0f); // SeekTo already left tweens and camera moves where they are at t0
+                _sing.Seek(_previewLevel, _animators, t0);
                 StepPreview(t0, t);
             }
-            foreach (var anim in _animators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(0.016f, t);
-            }
+            SetPreviewBpm(bpm);
             _previewTime = t;
             _previewNeedsSeek = false;
         }
@@ -165,7 +156,10 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
                 cur = Math.Min(to, Math.Min(cur, prev + PREROLL_MAX_STEP));
                 if (cur <= prev) cur = Math.Min(to, prev + 1e-4f);
                 ni = FireNotes(ni, prev, cur);
+                _sing.Apply(_previewLevel!, _animators, cur);
                 _previewEvents!.Update(cur, cur - prev);
+                // Animations advance with the preview too, so they are where they would be at `to`
+                CharacterSing.Advance(_animators, cur - prev);
                 prev = cur;
             }
         }
@@ -175,15 +169,12 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             if (_previewNeedsRebuild) { SyncPreviewToTime(curSec); _playNoteIdx = FirstNoteAfter(curSec); return; }
             if (!PreviewReady || _derivedData == null) return;
             _playNoteIdx = FireNotes(_playNoteIdx, prevSec, curSec);
+            _sing.Apply(_previewLevel!, _animators, curSec);
             _previewEvents!.Update(curSec, dt);
             float bpm = _derivedData.EffectiveBpm;
             _previewCam!.UpdateBeatZoom((int)MathF.Floor(curSec * bpm / 60f), dt);
-            foreach (var anim in _animators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(dt, curSec);
-            }
+            SetPreviewBpm(bpm);
+            CharacterSing.Advance(_animators, dt);
             _previewTime = curSec;
         }
 
@@ -196,12 +187,14 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
                 return;
             }
             float bpm = _derivedData?.EffectiveBpm ?? 120f;
+            SetPreviewBpm(bpm);
+            CharacterSing.Advance(_animators, dt);
+        }
+
+        private void SetPreviewBpm(float bpm)
+        {
             foreach (var anim in _animators)
-            {
-                if (anim == null) continue;
-                anim.Bpm = bpm;
-                anim.Update(dt, _previewTime);
-            }
+                if (anim != null) anim.Bpm = bpm;
         }
 
         private void RenderPreviewToTarget(SpriteBatch sb)
@@ -214,7 +207,7 @@ namespace FunkyMakerPlayer.Editors.ArrowCam
             {
                 gd.SetRenderTarget(_previewTarget);
                 gd.Clear(new Color(12, 12, 18));
-                var matrix = _previewCam!.BuildCameraMatrix(_previewW, _previewH, _previewEvents!.Camera, _previewEvents.HasCameraEvents);
+                var matrix = _previewCam!.BuildCameraMatrix(_previewW, _previewH, _previewEvents!.Camera);
                 FnmmSceneRenderer.DrawSceneOrdered(sb, _previewLevel, _animators, _previewEvents, _previewCam,
                     _previewW, _previewH, matrix, activeEffect: null, includeFixedOverlays: true);
                 if (_previewEvents.ActiveFlashes.Count > 0)

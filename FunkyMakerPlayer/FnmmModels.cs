@@ -143,13 +143,13 @@ public class SceneObject
     [JsonPropertyName("swap_poses_lr")] public bool? SwapPosesLR { get; set; }
 
     /// <summary>
-    /// Sing animation index for a note lane (0 = left … 3 = right → anims 1-4), clamped to the
-    /// animations the sprite has, with left/right swapped when <see cref="SwapPosesLR"/> is set.
+    /// Sing animation index for a note lane (0 = left … 3 = right → anims 1-4), with left/right swapped when
+    /// <see cref="SwapPosesLR"/> is set. The sprite may not have it: then the note changes nothing, like FMM.
     /// </summary>
-    public int SingAnimFor(int lane, int animCount)
+    public int SingAnimFor(int lane)
     {
         if (SwapPosesLR == true) lane = lane switch { 0 => 3, 3 => 0, _ => lane };
-        return System.Math.Clamp(lane + 1, 1, System.Math.Max(1, animCount - 1));
+        return lane + 1;
     }
 
     /// <summary>Current transform index being displayed (for multi-position objects).</summary>
@@ -341,6 +341,8 @@ public class EventActionProps
     [JsonPropertyName("easingType")]         public string? EasingType         { get; set; }
 
     // ObjectChartChange
+    /// <summary>Only from <see cref="FnmmConverter"/>: "changetype" of the old formats puts the characters back on idle.</summary>
+    [JsonPropertyName("resetPose")]          public bool?   ResetPose          { get; set; }
     [JsonPropertyName("strumLine")]          public float?  StrumLine          { get; set; }
 
     // RunActionPack

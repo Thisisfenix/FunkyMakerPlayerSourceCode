@@ -425,6 +425,7 @@ public static class FnmmConverter
                     {
                         ["object"]   = (double)objIdx,
                         ["strumLine"] = (double)newStrumLine,
+                        ["resetPose"] = true,
                     }
                 };
 

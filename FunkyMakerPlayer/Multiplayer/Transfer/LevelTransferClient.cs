@@ -375,16 +375,37 @@ namespace FunkyMakerPlayer.Multiplayer.Transfer
         private static string ReplayQuery(string player, string opponent, string levelHash) =>
             $"player={Uri.EscapeDataString(player)}&opponent={Uri.EscapeDataString(opponent)}&level={Uri.EscapeDataString(levelHash)}";
 
-        /// <summary>Uploads this player's replay track for a finished match. False on failure.</summary>
-        public static async Task<bool> UploadReplayTrackAsync(string player, string opponent, string levelHash, byte[] gzipTrack)
+        private static string MatchReplayQuery(string matchId, string player) =>
+            $"match={Uri.EscapeDataString(matchId)}&player={Uri.EscapeDataString(player)}";
+
+        /// <summary>Uploads this player's replay track for a finished match (old pairwise key). False on failure.</summary>
+        public static Task<bool> UploadReplayTrackAsync(string player, string opponent, string levelHash, byte[] gzipTrack) =>
+            PutReplayAsync(ReplayQuery(player, opponent, levelHash), gzipTrack);
+
+        /// <summary>The opponent's replay track for a match (old pairwise key), or null if it isn't there (yet).</summary>
+        public static Task<byte[]?> DownloadReplayTrackAsync(string player, string opponent, string levelHash) =>
+            GetReplayAsync(ReplayQuery(player, opponent, levelHash));
+
+        /// <summary>
+        /// Uploads this player's replay track for a room match, keyed by match id so every participant
+        /// can fetch it. A track that is already there (an earlier attempt got through) counts as sent.
+        /// </summary>
+        public static Task<bool> UploadMatchReplayTrackAsync(string matchId, string player, byte[] gzipTrack) =>
+            PutReplayAsync(MatchReplayQuery(matchId, player), gzipTrack, conflictIsSuccess: true);
+
+        /// <summary>A participant's replay track for a room match, or null if it isn't there (yet).</summary>
+        public static Task<byte[]?> DownloadMatchReplayTrackAsync(string matchId, string player) =>
+            GetReplayAsync(MatchReplayQuery(matchId, player));
+
+        private static async Task<bool> PutReplayAsync(string query, byte[] gzipTrack, bool conflictIsSuccess = false)
         {
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(100)); // a sleeping server can take a while
                 using var content = new ByteArrayContent(gzipTrack);
                 content.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
-                using var resp = await Http.PutAsync($"{ServerUrl}/api/replays?{ReplayQuery(player, opponent, levelHash)}", content, cts.Token);
-                return resp.IsSuccessStatusCode;
+                using var resp = await Http.PutAsync($"{ServerUrl}/api/replays?{query}", content, cts.Token);
+                return resp.IsSuccessStatusCode || (conflictIsSuccess && resp.StatusCode == System.Net.HttpStatusCode.Conflict);
             }
             catch (Exception ex)
             {
@@ -393,13 +414,12 @@ namespace FunkyMakerPlayer.Multiplayer.Transfer
             }
         }
 
-        /// <summary>The opponent's replay track for a match, or null if it isn't there (yet).</summary>
-        public static async Task<byte[]?> DownloadReplayTrackAsync(string player, string opponent, string levelHash)
+        private static async Task<byte[]?> GetReplayAsync(string query)
         {
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(100));
-                using var resp = await Http.GetAsync($"{ServerUrl}/api/replays?{ReplayQuery(player, opponent, levelHash)}", cts.Token);
+                using var resp = await Http.GetAsync($"{ServerUrl}/api/replays?{query}", cts.Token);
                 return resp.IsSuccessStatusCode ? await resp.Content.ReadAsByteArrayAsync(cts.Token) : null;
             }
             catch (Exception ex)

@@ -39,7 +39,7 @@ public partial class Game1
     /// (positive = notes later; scaled by the song rate since song time runs at it). Events,
     /// characters and the music keep the plain song time.
     /// </summary>
-    private float NoteTime => _songTime - GlobalOffsetMs / 1000f * _runRate;
+    private float NoteTime => _songTime - GlobalOffsetMs / 1000f * ClockRate;
 
     /// <summary>Called at the start of SetupLevel (also on restart): reads the Freeplay modifiers.</summary>
     private void ConfigureRunModifiers()
@@ -50,6 +50,7 @@ public partial class Game1
         _runEnemy = solo && fp.EnemyMode && _level!.Data.Strumlines.Count >= 2;
         _runAssisted = false;
         _playerMaxCombo = 0;
+        ApplyReplayModifiers(); // a watched replay plays at its recorded rate / side
         if (RunRateChanged || _runEnemy)
             Console.WriteLine($"[Freeplay] Modifiers: rate {_runRate:0.00}x{(_runEnemy ? ", enemy mode" : "")}");
     }
@@ -58,7 +59,7 @@ public partial class Game1
     private void ApplyRunRateToMusic()
     {
         if (_musicInst == null) return;
-        try { _musicInst.Pitch = RunRateChanged ? Math.Clamp(MathF.Log2(_runRate), -1f, 1f) : 0f; }
+        try { _musicInst.Pitch = Math.Abs(ClockRate - 1f) > 0.001f ? Math.Clamp(MathF.Log2(ClockRate), -1f, 1f) : 0f; }
         catch (Exception ex) { Console.WriteLine($"[Freeplay] Could not set the song rate: {ex.Message}"); }
     }
 
@@ -121,7 +122,7 @@ public partial class Game1
         var current = new FreeplayAttempt
         {
             Score = r?.Score ?? 0,
-            Accuracy = r == null ? 0f : ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+            Accuracy = r == null ? 0f : r.Accuracy,
             Misses = r?.Misses ?? 0,
             MaxCombo = _playerMaxCombo,
             Sicks = r?.Sicks ?? 0, Goods = r?.Goods ?? 0, Bads = r?.Bads ?? 0, Shits = r?.Shits ?? 0,
@@ -270,7 +271,7 @@ public partial class Game1
         _freeplay?.ResetInputCooldown();
         _songTransition = new SongTransition(_catTex, _pixel!);
         _songTransition.Start(_rtWidth, _rtHeight);
-        _transitionToFreeplay = true;
+        _transitionToFreeplay = !_replayReturnToOnline; // a replay from the online leaderboard goes back there
     }
 
     /// <summary>Game over in solo play: saved as a failed attempt.</summary>
@@ -305,7 +306,7 @@ public partial class Game1
             UnstableRate = ur,
             ChartNotes = RunChartInfo().Notes,
             Score = r.Score,
-            Accuracy = ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses),
+            Accuracy = r.Accuracy,
             Misses = r.Misses,
             MaxCombo = _playerMaxCombo,
             Sicks = r.Sicks, Goods = r.Goods, Bads = r.Bads, Shits = r.Shits,

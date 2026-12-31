@@ -234,7 +234,7 @@ public sealed class ModifiersWindow
             _ui.CenterText(sb, label, r, Color.White * a, btnF);
         }
         string warn = PlayModifiers.RecordsBlocked
-            ? "Active modifiers: personal bests and replays aren't saved"
+            ? (NoteRenderer.Botplay ? "Active modifiers: personal bests and replays aren't saved" : "Active modifiers: personal bests aren't saved")
             : "UP/DOWN Select  |  ENTER Toggle  |  LEFT/RIGHT Value  |  ESC Close";
         int wf = _ui.FitFontSize(warn, UiScale.FontPx(13, s), 9, _resetBtn.X - _panel.X - pad * 2);
         var wsz = _ui.Measure(warn, wf);

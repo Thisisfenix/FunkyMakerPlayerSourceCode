@@ -57,6 +57,11 @@ public sealed class ReplayTrack
     public float InputBuffer { get; set; }
     public bool GhostTapping { get; set; } = true;
     public float SafeFrames { get; set; }
+    /// <summary>How early / late (seconds) a note could be hit. 0 = recorded before 2026-12-28, when it was 0.166.</summary>
+    public float HitWindow { get; set; }
+    /// <summary>Scoring rules of the run: 0 = FNF's (before FMM's were measured, 2026-12-28), <see cref="FmmRules"/> = FMM's.</summary>
+    public int Rules { get; set; }
+    public const int FmmRules = 1;
     /// <summary>First positive song time of the run (safe frames start there).</summary>
     public float SongStartTime { get; set; } = -1f;
     /// <summary>
@@ -73,10 +78,28 @@ public sealed class ReplayTrack
     public ReplayResult Result { get; set; } = new();
 }
 
-/// <summary>A saved replay: the level fingerprint plus one (solo) or two (online) tracks.</summary>
+/// <summary>(fork) Someone who played the recorded room match (with or without a track in the file).</summary>
+public sealed class ReplayParticipant
+{
+    public string PlayerId { get; set; } = "";
+    public string Username { get; set; } = "";
+    public int ColorHue { get; set; } = 180;
+    /// <summary>0 = player side (chart 0), 1 = enemy side (chart 1).</summary>
+    public int Side { get; set; }
+    /// <summary>Teams: 0 / 1. -1 in other modes.</summary>
+    public int Team { get; set; } = -1;
+    /// <summary>Discord avatar URL at the time of the match (Mirror race bar), empty = none.</summary>
+    public string Avatar { get; set; } = "";
+}
+
+/// <summary>
+/// A saved replay: the level fingerprint plus one track (solo) or one per player (online).
+/// Version 2 adds the room match (mode, rival, participants) and the Freeplay modifiers; a
+/// replay that needs neither is still written as version 1, so older builds keep reading it.
+/// </summary>
 public sealed class ReplayFile
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
     public const string Extension = ".fmr";
 
     public int Version { get; set; } = CurrentVersion;
@@ -96,9 +119,29 @@ public sealed class ReplayFile
     public int LocalTrack { get; set; }
     public List<ReplayTrack> Tracks { get; set; } = new();
 
+    /// <summary>(v2) Freeplay song rate the run was played at (1 = normal).</summary>
+    public float Rate { get; set; } = 1f;
+    /// <summary>(v2) Freeplay enemy mode: the run was played on the enemy chart.</summary>
+    public bool Enemy { get; set; }
+
+    /// <summary>(v2) Room match mode (versus / teams / mirror); empty for solo and older online replays.</summary>
+    public string Mode { get; set; } = "";
+    /// <summary>(v2) Whose presses strumline 1 showed to the saving player; empty = the CPU.</summary>
+    public string RivalPlayerId { get; set; } = "";
+    /// <summary>(v2) Everybody who played the match, tracks or not.</summary>
+    public List<ReplayParticipant> Participants { get; set; } = new();
+
     [JsonIgnore] public string FilePath { get; set; } = "";
     [JsonIgnore] public bool IsOnline => Kind == "online";
+    /// <summary>Recorded in a room match (2-8 players) with the match details.</summary>
+    [JsonIgnore] public bool IsRoom => IsOnline && !string.IsNullOrEmpty(Mode);
     [JsonIgnore] public ReplayTrack? Local => LocalTrack >= 0 && LocalTrack < Tracks.Count ? Tracks[LocalTrack] : null;
+
+    public ReplayTrack? TrackOf(string playerId) =>
+        string.IsNullOrEmpty(playerId) ? null : Tracks.FirstOrDefault(t => t.PlayerId == playerId);
+
+    /// <summary>The lowest version that holds everything in this replay.</summary>
+    [JsonIgnore] public int NeededVersion => IsRoom || Math.Abs(Rate - 1f) > 0.001f || Enemy ? 2 : 1;
 }
 
 /// <summary>Saving, loading and listing replays (<c>&lt;multiplayer storage&gt;/replays/*.fmr</c>, gzip JSON).</summary>
@@ -164,9 +207,39 @@ public static class ReplayStore
         return list.OrderByDescending(r => r.CreatedUnix).ToList();
     }
 
+    // Match id of every replay file read so far (by path and write time), so looking a match up
+    // (leaderboard standings) reads only the replays saved since the last time.
+    private static readonly Dictionary<string, (DateTime Written, string MatchId)> MatchIds = new();
+
     /// <summary>The saved online replay for a match, if any.</summary>
-    public static ReplayFile? FindByMatch(string matchId) =>
-        string.IsNullOrEmpty(matchId) ? null : List().FirstOrDefault(r => r.MatchId == matchId);
+    public static ReplayFile? FindByMatch(string matchId)
+    {
+        if (string.IsNullOrEmpty(matchId)) return null;
+        try
+        {
+            foreach (var path in System.IO.Directory.GetFiles(Directory, "*" + ReplayFile.Extension))
+            {
+                DateTime written = File.GetLastWriteTimeUtc(path);
+                string id;
+                lock (MatchIds)
+                {
+                    if (MatchIds.TryGetValue(path, out var known) && known.Written == written)
+                        id = known.MatchId;
+                    else
+                    {
+                        id = Load(path)?.MatchId ?? "";
+                        MatchIds[path] = (written, id);
+                    }
+                }
+                if (id == matchId) return Load(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Replay] Match lookup failed: {ex.Message}");
+        }
+        return null;
+    }
 
     public static void Delete(ReplayFile replay)
     {

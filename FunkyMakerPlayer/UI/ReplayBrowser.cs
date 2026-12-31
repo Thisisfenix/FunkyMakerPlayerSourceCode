@@ -348,7 +348,9 @@ public sealed class ReplayBrowser : IDirectScreen
             // Kind badge
             bool online = r.IsOnline;
             bool partial = online && r.Tracks.Count < 2;
-            string badge = online ? (partial ? "ONLINE - YOU ONLY" : "ONLINE") : "SOLO";
+            // Room matches: their mode (VERSUS / TEAMS / MIRROR).
+            string kind = r.IsRoom ? Multiplayer.Rooms.RoomClient.ModeName(r.Mode).ToUpperInvariant() : "ONLINE";
+            string badge = online ? (partial ? $"{kind} - YOU ONLY" : kind) : "SOLO";
             Color badgeColor = online ? (partial ? Gold : Cyan) : Green;
             var bsz = Measure(badge, badgeF);
             int bw = (int)bsz.X + UiScale.Px(16, s), bh = UiScale.Px(22, s, 18);
@@ -376,7 +378,11 @@ public sealed class ReplayBrowser : IDirectScreen
             float maxW = more.X - UiScale.Px(12, s) - rsz.X - UiScale.Px(16, s) - textX;
             string level = Truncate(r.LevelName.Length > 0 ? r.LevelName : r.LevelFileName, nameF, maxW);
             Text(sb, level, new Vector2(textX, rect.Y + UiScale.Px(7, s)), sel ? Color.White : new Color(210, 210, 228), nameF);
-            string players = string.Join("   vs   ", r.Tracks.Select(t => $"{t.Username}  {t.Result.Score:N0}  ({t.Result.Accuracy:F1}%, {t.Result.Misses} miss)"));
+            string players = r.Tracks.Count > 2
+                ? string.Join("   ", r.Tracks.OrderByDescending(t => t.Result.Score).Select((t, k) => $"{k + 1}. {t.Username}  {t.Result.Score:N0}"))
+                : string.Join("   vs   ", r.Tracks.Select(t => $"{t.Username}  {t.Result.Score:N0}  ({t.Result.Accuracy:F1}%, {t.Result.Misses} miss)"));
+            if (!online && Math.Abs(r.Rate - 1f) > 0.001f) players += $"   |   {r.Rate:0.00}x";
+            if (!online && r.Enemy) players += "   |   Enemy side";
             Text(sb, Truncate(players, metaF, maxW), new Vector2(textX, rect.Bottom - UiScale.Px(7, s) - Measure("A", metaF).Y), Dim, metaF);
         }
 

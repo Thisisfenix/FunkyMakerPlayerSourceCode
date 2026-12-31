@@ -239,7 +239,7 @@ public sealed class SoloResultsScreen
             _dragging = false;
         }
 
-        if (pick == Choice.WatchReplay) pick = Choice.None;
+        if (pick == Choice.WatchReplay && ReplayPath == null) pick = Choice.None;
         if (pick == Choice.Delete)
         {
             // First press arms it, the second (within 3 s, same attempt) deletes.
@@ -378,11 +378,17 @@ public sealed class SoloResultsScreen
 
         var list = new List<(Choice C, string Label, Color Col)>();
         if (!Browse) list.Add((Choice.Retry, "RETRY", new Color(255, 215, 80)));
-        // Replays hidden for release
+        if (ReplayPath != null) list.Add((Choice.WatchReplay, "WATCH REPLAY", SickCol));
         if (Browse)
             list.Add((Choice.Delete, _deleteArmed > 0f ? "CONFIRM DELETE?" : "DELETE ATTEMPT", Worse));
         float bw = 210f * u;
         float bx = sw / 2f - (list.Count * bw + (list.Count - 1) * 12f * u) / 2f;
+        float minX = back.Right + 12f * u; // narrow (vertical) screens: next to BACK instead of over it
+        if (bx < minX && list.Count > 0)
+        {
+            bx = minX;
+            bw = Math.Min(bw, (sw - 16f * u - minX - (list.Count - 1) * 12f * u) / list.Count);
+        }
         foreach (var (c, label, col) in list)
         {
             DrawButton(sb, font, c, new Rectangle((int)bx, (int)by, (int)bw, (int)bh), label, col, a);
@@ -527,7 +533,6 @@ public sealed class SoloResultsScreen
 
         // Judgements
         float st2 = Math.Clamp((t - 0.65f) / 0.4f, 0f, 1f) * a;
-        float jw = rowW / 5f;
         var judgements = new (string L, int V, int? R, bool Higher, Color C)[]
         {
             ("SICK", at.Sicks, reference?.Sicks, true, SickCol),
@@ -536,6 +541,9 @@ public sealed class SoloResultsScreen
             ("SHIT", at.Shits, reference?.Shits, false, ShitCol),
             ("MISS", at.Misses, reference?.Misses, false, MissCol),
         };
+        // FMM has no Shit: only runs from before its rules can have any
+        if (at.Shits == 0) judgements = Array.FindAll(judgements, j => j.L != "SHIT");
+        float jw = rowW / judgements.Length;
         for (int i = 0; i < judgements.Length; i++)
         {
             var j = judgements[i];
@@ -615,7 +623,7 @@ public sealed class SoloResultsScreen
             {
                 float centreMs = -_histRangeMs + (i + 0.5f) * (2f * _histRangeMs / HistBins);
                 float song = Math.Abs(centreMs) * rate / 1000f; // judged in song time
-                Color col = song < NoteRenderer.W_SICK ? SickCol : song < NoteRenderer.W_GOOD ? GoodCol : song < NoteRenderer.W_BAD ? BadCol : ShitCol;
+                Color col = song < NoteRenderer.W_SICK ? SickCol : song < NoteRenderer.W_GOOD ? GoodCol : BadCol;
                 float h = _histogram[i] == 0 ? 2f * u : Math.Max(2f * u, (gh - 6 * u) * _histogram[i] / max * grow);
                 Rect(sb, (int)(x + i * bw + bw * 0.15f), (int)(gy + gh - h), Math.Max(1, (int)(bw * 0.7f)), (int)h,
                     (_histogram[i] == 0 ? Color.White * 0.12f : col) * a);
@@ -705,7 +713,7 @@ public sealed class SoloResultsScreen
         Row("Sick", at.Sicks.ToString("N0", CultureInfo.InvariantCulture), SickCol);
         Row("Good", at.Goods.ToString("N0", CultureInfo.InvariantCulture), GoodCol);
         Row("Bad", at.Bads.ToString("N0", CultureInfo.InvariantCulture), BadCol);
-        Row("Shit", at.Shits.ToString("N0", CultureInfo.InvariantCulture), ShitCol);
+        if (at.Shits > 0) Row("Shit", at.Shits.ToString("N0", CultureInfo.InvariantCulture), ShitCol);
         Row("Miss", at.Misses.ToString("N0", CultureInfo.InvariantCulture), MissCol);
         y += 4 * u;
         Rect(sb, (int)lx, (int)y, (int)(rx - lx), 1, Color.White * (0.1f * a));

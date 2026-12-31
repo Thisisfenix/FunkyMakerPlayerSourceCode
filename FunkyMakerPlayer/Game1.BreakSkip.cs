@@ -189,6 +189,8 @@ public partial class Game1
         // Default health bar: y 650 of 720 (upscroll) or 50 (downscroll); the prompt sits on the
         // side of it that faces the middle of the screen.
         float barY = (NoteRenderer.Downscroll ? 50f : 650f) * u;
+        if (PlayingVertical) // its bar is lower / higher than 650 of 720 (HudSettings.ForLevel); clear of the icons
+            barY = NoteRenderer.Downscroll ? 100f : 1090f;
         float y = NoteRenderer.Downscroll ? barY + 44 * u : barY - 18 * u - size.Y - padY * 2;
         var rect = new Rectangle((int)(sw / 2f - size.X / 2f) - padX, (int)y, (int)size.X + padX * 2, (int)size.Y + padY * 2);
         _breakPromptRect = rect;

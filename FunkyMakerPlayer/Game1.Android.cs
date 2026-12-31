@@ -21,6 +21,57 @@ namespace FunkyMakerPlayer;
 /// <summary>Android only: touch guard, APK asset extraction, mods folder / file picker (moved out of Game1.cs).</summary>
 public partial class Game1
 {
+    /// <summary>True once the pending level's textures are on the GPU (off Android SetupLevel uploads them itself).</summary>
+    private bool PendingTexturesReady()
+    {
+#if ANDROID
+        try { return StepTexturePreload(_pendingLevel!); }
+        catch (Exception ex)
+        {
+            CancelTexturePreload();
+            _pendingLevel = null;
+            _pendingLoadException = ex; // shown by the next frame's Finalizing step
+            return false;
+        }
+#else
+        return true;
+#endif
+    }
+
+    /// <summary>
+    /// Vertical levels turn the phone upright while they are on screen; everything else stays landscape.
+    /// Called every frame. After the turn, the back buffer takes the new size of the window.
+    /// </summary>
+    private void UpdateAndroidOrientation()
+    {
+#if ANDROID
+        if (Microsoft.Xna.Framework.Game.Activity is not { } activity) return;
+        bool upright = PlayingVertical && !_inFreeplay && !_inMultiplayer && !_inMainSettings && !_inHudEditor &&
+                       !_inEditorPicker && !_inLevelSelector && !_inEditor && !_inReplays;
+        if (upright != _upright)
+        {
+            _upright = upright;
+            activity.RequestedOrientation = upright
+                ? global::Android.Content.PM.ScreenOrientation.UserPortrait
+                : global::Android.Content.PM.ScreenOrientation.UserLandscape;
+        }
+
+        var win = Window.ClientBounds;
+        var pp = GraphicsDevice.PresentationParameters;
+        if (win.Width > 0 && win.Height > 0 && (win.Width > win.Height) == !upright &&
+            (win.Width != pp.BackBufferWidth || win.Height != pp.BackBufferHeight))
+        {
+            _graphics.PreferredBackBufferWidth = win.Width;
+            _graphics.PreferredBackBufferHeight = win.Height;
+            _graphics.ApplyChanges();
+        }
+#endif
+    }
+
+#if ANDROID
+    private bool _upright;
+#endif
+
     /// <summary>True once the window ignores touches (always true off Android).</summary>
     private bool AndroidTouchGuardReady()
     {

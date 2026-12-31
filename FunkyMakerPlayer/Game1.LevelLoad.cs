@@ -193,7 +193,11 @@ public partial class Game1
         _started         = false;
         _paused          = false;
         if (_healthBar != null)
+        {
             _healthBar.Health = 0.5f;
+            _healthBar.Race = null; // Mirror matches / replays set it every frame
+        }
+        _raceShown.Clear();
         _gameOverOverlay?.Hide();
         _countdownOverlay?.EnsureLoaded(SelectedCountdown);
         _countdownOverlay?.Reset();
@@ -304,6 +308,56 @@ public partial class Game1
         if (freed > 0) Console.WriteLine($"[Cache] Freed {freed} textures of the previous level");
     }
 
+    // ── Texture upload spread over frames (fork, Android) ───────────────────
+    // Uploading a big level's textures in one frame blocked the UI thread for 10+ s. The touch guard keeps
+    // taps out, but keys (volume, back) still arrive and nothing can stop those; one waiting 5-10 s is an
+    // ANR. Android then shows the dialog again every 5-10 s after "Wait", even with the game running fine.
+    private IEnumerator<bool>? _texturePreload;
+    private FnmmLevel? _texturePreloadLevel;
+    private Dictionary<string, List<Texture2D>>? _preloadedTextures;
+
+    /// <summary>Uploads a slice of the pending level's textures; true once they are all ready for SetupLevel.</summary>
+    private bool StepTexturePreload(FnmmLevel level)
+    {
+        if (_texturePreload == null)
+        {
+            if (ReferenceEquals(_texturePreloadLevel, level)) return true;
+            _texturePreloadLevel = level;
+            _preloadedTextures = new Dictionary<string, List<Texture2D>>(StringComparer.OrdinalIgnoreCase);
+            _spriteTextureCache ??= new Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>>();
+            _texturePreload = FnmmSceneRenderer.LoadLevelTexturesInSteps(
+                GraphicsDevice, level, GetGpuMaxTextureSize(), _spriteTextureCache,
+                (progress, step) =>
+                {
+                    if (_loadingScreen == null) return;
+                    _loadingScreen.LoadingProgress = progress;
+                    _loadingScreen.CurrentStep = step;
+                },
+                releaseSourceBytes: !_playtestingFromEditor, _preloadedTextures);
+        }
+        if (_texturePreload.MoveNext()) return false;
+        _texturePreload.Dispose();
+        _texturePreload = null;
+        return true;
+    }
+
+    private void CancelTexturePreload()
+    {
+        try { _texturePreload?.Dispose(); } // stops its workers; finished sprites are in _spriteTextureCache
+        catch (Exception ex) { Console.WriteLine($"[Scene] Texture preload cancel failed: {ex.Message}"); }
+        _texturePreload = null;
+        _texturePreloadLevel = null;
+        _preloadedTextures = null;
+    }
+
+    /// <summary>The textures <see cref="StepTexturePreload"/> uploaded for this level, once (null: load them now).</summary>
+    private Dictionary<string, List<Texture2D>>? TakePreloadedTextures(FnmmLevel level)
+    {
+        var textures = _texturePreload == null && ReferenceEquals(_texturePreloadLevel, level) ? _preloadedTextures : null;
+        CancelTexturePreload();
+        return textures;
+    }
+
     private void SetupLevel()
     {
         if (_level == null) return;
@@ -386,7 +440,7 @@ public partial class Game1
         bool releaseRawSpriteBytes = !Environment.Is64BitProcess && _isMultiplayerMatch;
 #endif
 
-        var texCache = FnmmSceneRenderer.LoadLevelTextures(
+        var texCache = TakePreloadedTextures(_level) ?? FnmmSceneRenderer.LoadLevelTextures(
             GraphicsDevice,
             _level,
             maxTexSize,
@@ -442,6 +496,7 @@ public partial class Game1
 
         var objs = _level.Scene.Objects;
         _objAnimators = FnmmSceneRenderer.CreateAnimators(_level, texCache, rtW, rtH);
+        _sing.Clear();
 
         // ── Health icons ─────────────────────────────────────────────────────
         if (_loadingScreen != null)
@@ -524,7 +579,8 @@ public partial class Game1
             
             // Duel replays: exactly 2 strumlines (the two tracks). Live matches (fork): keep every
             // strumline; the extra ones (2+) are played by the CPU so all characters keep singing.
-            strumlineCount = _isMultiplayerMatch ? Math.Max(2, _level.Data.Strumlines.Count) : 2;
+            // Room match replays keep the live layout too.
+            strumlineCount = _isMultiplayerMatch || IsRoomReplay ? Math.Max(2, _level.Data.Strumlines.Count) : 2;
             // osu! songs (fork): one strumline, centred, like in single player (only Mirror rounds
             // play them, so everybody plays that chart; the others' scores stay in the online HUD).
             if (_level.IsOsu) strumlineCount = 1;
@@ -538,7 +594,7 @@ public partial class Game1
         
         float totalWidth = NoteRenderer.LANE_COUNT * NoteRenderer.LANE_WIDTH;  // 448px
         // Use smaller gap for Midlescroll (opponent arrows split around player)
-        float gap = NoteRenderer.Midlescroll ? 50f : 200f;
+        float gap = NoteRenderer.MidlescrollActive ? 50f : 200f;
         
         for (int i = 0; i < strumlineCount; i++)
         {
@@ -559,7 +615,7 @@ public partial class Game1
                 if (i == 0)
                 {
                     // Player strumline (right side) - YOU control this
-                    xOffset = NoteRenderer.Midlescroll
+                    xOffset = NoteRenderer.MidlescrollActive
                         ? sw / 2f - totalWidth / 2f
                         : sw / 2f + gap / 2f;  // RIGHT
                 }
@@ -596,6 +652,8 @@ public partial class Game1
             // Teams (fork): a song with notes on only one of the two playable charts gives both teams
             // that chart (the empty side gets the other side's notes).
             if (i <= 1) chartIndex = TeamsChartFor(chartIndex);
+            // Replays (fork): a recorded track is played on the chart it was recorded on.
+            if (i <= 1 && ReplayChartFor(i) is int recordedChart) chartIndex = recordedChart;
             var renderer = new NoteRenderer(_level, chartIndex, xOffset, GraphicsDevice, LevelNoteStyle()); // osu! beatmap skin (fork)
             renderer.SetSplashStyle(_noteSplashStyle);  // Apply splash style (null = programmatic default)
             renderer.SetParticleSplash(_particleNoteSplash);  // Apply particle splash (null if not using)
@@ -628,7 +686,7 @@ public partial class Game1
             // Opponent strumline (index 1): respect GhostTransparency & ShowOpponentNotes in multiplayer
             else if (i == 1)
             {
-                if (_isMultiplayerMatch)
+                if (_isMultiplayerMatch || IsRoomReplay)
                 {
                     var mp = Multiplayer.MultiplayerSettings.Instance;
                     renderer.Alpha = mp.ShowOpponentNotes ? mp.GhostTransparency / 100f : 0f;
@@ -653,10 +711,12 @@ public partial class Game1
 
         if (_isMultiplayerMatch)
             ConfigureRoomMatchRenderers(TeamsChartFor(myChartIndex));
+        else if (_activeReplay != null)
+            SetupReplayPlayback(); // the other players' tracks, the score bar's scale (Game1.ReplayWatch.cs)
 
         // Apply midlescroll split to opponent strumline if needed (online: also with extra strumlines,
         // strumline 1 keeps its fixed place there, see DrawNotes)
-        if (NoteRenderer.Midlescroll && (strumlineCount == 2 || (duelLayout && strumlineCount > 2)))
+        if (NoteRenderer.MidlescrollActive && (strumlineCount == 2 || (duelLayout && strumlineCount > 2)))
         {
             float playerLeft  = sw / 2f - totalWidth / 2f;
             float playerRight = playerLeft + totalWidth;
@@ -693,40 +753,11 @@ public partial class Game1
             }
             _rendererCharStrumLine[i] = characterStrumLineToAnimate; // stage strumlines float over these
 
-            var hitRenderer = _noteRenderers[i];
+            _noteRenderers[i].OnHoldDropped = lane => _sing.DropHold(characterStrumLineToAnimate, lane);
             _noteRenderers[i].OnNoteHit = (lane, holdEnd) =>
             {
-                // Animate ALL characters on this strumline (hidden ones too, so they already show the
-                // right pose if a visibility/opacity event reveals them on the same note)
-                // This allows multiple characters with the same strumline to sing together
-                for (int j = 0; j < objs.Count; j++)
-                {
-                    if ((int)objs[j].StrumLine != characterStrumLineToAnimate) continue;
-                    var anim = _objAnimators[j];
-                    if (anim == null) continue;
-                    
-                    // Skip if an event animation of this note's moment controls this character (a later note interrupts it)
-                    // Events have priority over note-driven animations
-                    if (anim.BlocksNoteAt(hitRenderer.LastHitNoteTime))
-                    {
-                        Console.WriteLine($"[NoteHit] t={_songTime:F2} Obj {j} ({objs[j].Spr}) - skipping note anim (controlled by event)");
-                        continue;
-                    }
-                    
-                    // singAnim: lane+1 maps to the sing animation (1=left,2=down,3=up,4=right)
-                    // Clamp to available animations — if character has fewer anims, use the last one
-                    // Minimum 1 so we never send it to idle (anim 0) on a note hit
-                    // (FMM "INTERCAMBIAR IZQ/DER" swaps the left and right poses, SingAnimFor)
-                    int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
-                    anim.SetAnimation(singAnim, setByEvent: false);
-                    
-                    if (holdEnd > 0f)
-                    {
-                        anim.HoldUntil = holdEnd;
-                        float duration = holdEnd - _songTime;
-                        Console.WriteLine($"[Hold] t={_songTime:F2} Obj {j} ({objs[j].Spr}) lane={lane} anim={singAnim} → hold until {holdEnd:F2} (dur={duration:F2}s)");
-                    }
-                }
+                // ALL the characters on this strumline sing it, hidden ones too (CharacterSing.Apply)
+                _sing.Note(characterStrumLineToAnimate, lane, holdEnd);
 
                 _events?.NotifyNoteHit(strumlineIdx);
 
@@ -737,8 +768,8 @@ public partial class Game1
                 if (isMyStrumline)
                 {
                     // Online (fork): the health bar shows the score difference instead.
-                    if (_healthBar != null && !_isMultiplayerMatch)
-                        _healthBar.Health = MathHelper.Clamp(_healthBar.Health + 0.023f, 0f, 1f);
+                    if (_healthBar != null && !ScoreHealthBar)
+                        _healthBar.Add(UI.HealthBar.HitGain);
                     if (_isMultiplayerMatch) OnLocalNoteHit(lane, holdEnd);
                 }
             };
@@ -750,10 +781,14 @@ public partial class Game1
         
         if (_noteRenderers.Count > myStrumlineIndex)
         {
+            _noteRenderers[myStrumlineIndex].OnHoldHeld = seconds =>
+            {
+                if (_healthBar != null && !ScoreHealthBar) _healthBar.Add(UI.HealthBar.HoldGain * seconds);
+            };
             _noteRenderers[myStrumlineIndex].OnNoteMiss = () =>
             {
-                if (_healthBar != null && !_isMultiplayerMatch)
-                    _healthBar.Health = MathHelper.Clamp(_healthBar.Health - 0.0475f, 0f, 1f);
+                if (_healthBar != null && !ScoreHealthBar)
+                    _healthBar.Add(-UI.HealthBar.MissLoss);
                 // Animate ALL characters on MY strumline (hidden ones too, see OnNoteHit)
                 // In multiplayer:
                 //   Player 1 (plays chart 0/BF) animates characters with strumLine: 0
@@ -776,14 +811,6 @@ public partial class Game1
                     var anim = _objAnimators[j];
                     if (anim == null) continue;
                     
-                    // Skip if an event animation of this moment controls it (a passed note is
-                    // detected up to HIT_WINDOW after its time, hence the wider window)
-                    if (anim.BlocksNoteAt(_songTime, 2f * NoteRenderer.HIT_WINDOW))
-                    {
-                        Console.WriteLine($"[NoteMiss] t={_songTime:F2} Obj {j} ({objs[j].Spr}) - skipping miss anim (controlled by event)");
-                        continue;
-                    }
-                    
                     if (myAnimStrumline != 0)
                     {
                         // Not the player's strumline (e.g. playing as the enemy in multiplayer):
@@ -791,14 +818,13 @@ public partial class Game1
                         // animation (that slot is empty or used for something else). Play the
                         // note's sing animation instead, tinted dark purple.
                         int lane = _noteRenderers[myStrumlineIndex].LastMissLane;
-                        int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
-                        anim.SetAnimation(singAnim, setByEvent: false);
-                        anim.SetMissTint(NonPlayerMissTint);
+                        int singAnim = objs[j].SingAnimFor(lane);
+                        anim.Sing(singAnim, restart: true);
+                        if (anim.CurrentAnimIndex == singAnim) anim.SetMissTint(NonPlayerMissTint);
                         continue;
                     }
 
-                    int missAnim = anim.AnimCount > 5 ? 5 : anim.AnimCount - 1;
-                    anim.SetAnimation(missAnim, setByEvent: false);
+                    anim.Sing(MissAnim, restart: true); // a sprite without it doesn't react, like FMM
                 }
             };
 
@@ -806,7 +832,7 @@ public partial class Game1
             _noteRenderers[myStrumlineIndex].OnJudgement = j => 
             {
                 // Add judgement popup using overlay
-                var hud = HudSettings.Instance;
+                var hud = HudSettings.Instance.ForLevel(false, _rtHeight);
                 if (_judgementOverlay != null && ShowCombo && hud.MasterHudVisible && hud.JudgementVisible && !EventHidesHud)
                 {
                     _judgementOverlay.AddJudgement(j, new Point(hud.JudgementPosition.X, hud.JudgementPosition.Y), hud.JudgementScale);
@@ -823,7 +849,7 @@ public partial class Game1
                 if (_judgementOverlay == null) return;  // Safety check
                 
                 // Show combo using overlay
-                var hud = HudSettings.Instance;
+                var hud = HudSettings.Instance.ForLevel(false, _rtHeight);
                 if (ShowCombo && hud.MasterHudVisible && hud.ComboVisible && !EventHidesHud)
                 {
                     _judgementOverlay.ShowCombo(newCombo, new Point(hud.ComboPosition.X, hud.ComboPosition.Y), hud.ComboScale);
@@ -841,7 +867,7 @@ public partial class Game1
             foreach (var renderer in _noteRenderers)
             {
                 var r = renderer;  // capture for lambda
-                r.OnNotePressEvent = eventId => _events?.FireActionPack(eventId, r.LastHitNoteTime);
+                r.OnNotePressEvent = eventId => _events?.FireActionPack(eventId);
                 r.OnNoteMissEvent  = eventId => _events?.FireActionPack(eventId);
             }
 
@@ -872,7 +898,7 @@ public partial class Game1
             var newAnim = BuildIconAnimator(spriteName, texCache);
             if (newAnim == null || _healthBar == null) return;
 
-            bool isRole2Mp = (_isMultiplayerMatch && _multiplayerPlayerRole == 2) || _runEnemy;
+            bool isRole2Mp = flipIconsForEnemyRole; // online role 2 (live or replayed) or Freeplay enemy mode
             bool isPlayerSlot = isRole2Mp ? (target == 0) : (target != 0);
             ApplyHealthBarIcon(isPlayerSlot, newAnim, isRole2Mp);
             Color slotColor = isPlayerSlot ? _healthBar.PlayerBarColor : _healthBar.OpponentBarColor;
@@ -883,7 +909,7 @@ public partial class Game1
         _events.OnPlayerHealth = (delta, minHealth) =>
         {
             // Freeplay enemy mode (fork): the level's health effects target the player side; ignored.
-            if (_healthBar != null && !_isMultiplayerMatch && !_runEnemy)
+            if (_healthBar != null && !_isMultiplayerMatch && !IsDuelReplay && !_runEnemy)
             {
                 float newHealth = MathHelper.Clamp(_healthBar.Health + delta, minHealth, 1f);
                 _healthBar.Health = newHealth;
@@ -892,7 +918,7 @@ public partial class Game1
         _events.OnPlayerHealthSet = (targetHealth, minHealth) =>
         {
             // op=set: set health to exact value, clamped to [minHealth, 1]
-            if (_healthBar != null && !_isMultiplayerMatch && !_runEnemy)
+            if (_healthBar != null && !_isMultiplayerMatch && !IsDuelReplay && !_runEnemy)
                 _healthBar.Health = MathHelper.Clamp(targetHealth, minHealth, 1f);
         };
 

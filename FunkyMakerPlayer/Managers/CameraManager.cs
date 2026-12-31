@@ -18,8 +18,9 @@ public class CameraManager
     private Matrix _lastCameraMatrix = Matrix.Identity;
     
     // ── Constants ─────────────────────────────────────────────────────────────
-    private const float ZOOM_BEAT_AMOUNT = 0.03f;   // How much to zoom on beat (3%)
-    private const float ZOOM_LERP_SPEED = 4.5f;     // How fast zoom returns to normal
+    // Measured in the real FMM 1.12.9: the view is 1% closer on the beat and loses 10% of that each 1/60 s
+    private const float ZOOM_BEAT_AMOUNT = 0.01f;
+    private const float ZOOM_DECAY_RATE = 6.32f;    // -60 * ln(0.9), per second
     private const float CAM_W = 1920f;              // Camera viewport width
     private const float CAM_H = 1080f;              // Camera viewport height
 
@@ -66,11 +67,11 @@ public class CameraManager
         if (currentBeat != _lastBeat && currentBeat % 4 == 0)
         {
             _lastBeat = currentBeat;
-            _camZoom += ZOOM_BEAT_AMOUNT;  // Add zoom instantly
+            _camZoom = 1f + ZOOM_BEAT_AMOUNT;
+            return;
         }
         
-        // Smoothly lerp zoom back to 1.0
-        _camZoom = MathHelper.Lerp(_camZoom, 1.0f, ZOOM_LERP_SPEED * deltaTime);
+        _camZoom = 1f + (_camZoom - 1f) * MathF.Exp(-ZOOM_DECAY_RATE * deltaTime);
     }
     
     // ── Manual Zoom Control ───────────────────────────────────────────────────
@@ -90,24 +91,25 @@ public class CameraManager
     /// Builds the camera transformation matrix for world-space objects.
     /// Applies camera position, scale, shake offsets, and beat-synced zoom.
     /// </summary>
-    public Matrix BuildCameraMatrix(int screenWidth, int screenHeight, CameraState camera, bool hasCameraEvents)
+    /// <param name="freeView">Editor overview: no beat zoom and no world limits.</param>
+    public Matrix BuildCameraMatrix(int screenWidth, int screenHeight, CameraState camera, bool freeView = false)
     {
-        // Original matrix building logic
         // Manual override ALWAYS takes priority if set (even with camera events)
         float scale = (_camScaleOverride > 0f) ? _camScaleOverride : camera.Scale;
 
-        // Apply beat zoom ONLY when there are no camera events AND no manual override
-        // Beat zoom (FNF style) - divide to zoom out on beat
-        // _camZoom starts at 1.0, increases to ~1.03 on beat, then lerps back to 1.0
-        // scale / 1.03 = slightly zoomed out, scale / 1.0 = normal
-        float finalScale = (hasCameraEvents && _camScaleOverride == 0f) ? scale : (scale / _camZoom);
+        // Beat zoom, like FMM: always (also with camera events), and a smaller scale = closer
+        float finalScale = freeView ? scale : scale / _camZoom;
+        // The world limits apply to the view really shown (beat zoom included); the shake goes on top
+        var centre = freeView || _camScaleOverride > 0f
+            ? new Vector2(camera.X, camera.Y)
+            : CameraState.LimitToWorld(camera.X, camera.Y, finalScale, camera.Vertical);
 
         float pixelScale = Math.Min(
-            (float)screenWidth / (CAM_W * finalScale),
-            (float)screenHeight / (CAM_H * finalScale));
+            (float)screenWidth / (camera.ViewWidth * finalScale),
+            (float)screenHeight / (camera.ViewHeight * finalScale));
 
         // Build matrix: translate by camera position (with shake), scale, then center on screen
-        var matrix = Matrix.CreateTranslation(-(camera.X + camera.ShakeOffsetX), -(camera.Y + camera.ShakeOffsetY), 0f)
+        var matrix = Matrix.CreateTranslation(-(centre.X + camera.ShakeOffsetX), -(centre.Y + camera.ShakeOffsetY), 0f)
                    * Matrix.CreateScale(pixelScale, pixelScale, 1f)
                    * Matrix.CreateTranslation(screenWidth / 2f, screenHeight / 2f, 0f);
 
@@ -135,27 +137,6 @@ public class CameraManager
 
         return Matrix.CreateScale(pixelScale)
              * Matrix.CreateTranslation(offsetX, offsetY, 0);
-    }
-
-    /// <summary>
-    /// Builds a fixed matrix for objects that don't move with camera.
-    /// Uses same pixel scale as camera matrix for consistency.
-    /// </summary>
-    public Matrix BuildFixedMatrix(int screenWidth, int screenHeight, bool isLandscape, float camScale)
-    {
-        float worldW = isLandscape ? 2160f : 1920f;
-        float worldH = isLandscape ? 1920f : 2160f;
-        
-        float effectiveScale = _camScaleOverride > 0f ? _camScaleOverride : camScale;
-
-        float pixelScale = Math.Min(
-            (float)screenWidth / (CAM_W * effectiveScale),
-            (float)screenHeight / (CAM_H * effectiveScale));
-
-        // Pivot around world center (worldW/2, worldH/2) so fixed objects stay centered
-        return Matrix.CreateTranslation(-worldW / 2f, -worldH / 2f, 0f)
-             * Matrix.CreateScale(pixelScale, pixelScale, 1f)
-             * Matrix.CreateTranslation(screenWidth / 2f, screenHeight / 2f, 0f);
     }
 
     /// <summary>

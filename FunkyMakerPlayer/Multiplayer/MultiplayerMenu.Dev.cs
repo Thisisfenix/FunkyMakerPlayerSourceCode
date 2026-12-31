@@ -13,7 +13,9 @@ namespace FunkyMakerPlayer.Multiplayer
             {
                 case "create": OpenRoomSettings(RoomSettingsMode.Create); break;
                 case "browser": TransitionToState(MenuState.RoomBrowser); break;
-                case "settings": TransitionToState(MenuState.Settings); break;
+                case "settings": SettingsRequest = true; break;
+                case "settings-matches": SettingsRequest = true; SettingsRequestTab = 1; break;
+                case "settings-connection": SettingsRequest = true; SettingsRequestTab = 2; break;
                 case "top": _leaderboardTab = 0; TransitionToState(MenuState.Leaderboard); break;
                 case "recent": _leaderboardTab = 1; TransitionToState(MenuState.Leaderboard); break;
                 case "stats": _leaderboardTab = 2; TransitionToState(MenuState.Leaderboard); break;
@@ -25,6 +27,14 @@ namespace FunkyMakerPlayer.Multiplayer
                     OpenLoginDialog();
                     break;
                 case "songs": Room.DevFill(songSelect: true); EnterWaitingRoom(); _awaitingRoomState = 0f; OpenSongSelect(); break;
+                case "sidebar": OpenSidebar(); _sidebarAnim = 1f; _inputCooldown = 0f; break;
+                case "profile": OpenOwnProfile(); break;
+                case "topprofile":
+                    _leaderboardTab = 0;
+                    TransitionToState(MenuState.Leaderboard);
+                    var top = LeaderboardManager.Instance.GetTopPlayers(50);
+                    if (top.Count > 0) OpenProfile(top[0]);
+                    break;
                 case "detail":
                     _leaderboardTab = 1;
                     TransitionToState(MenuState.Leaderboard);
@@ -36,7 +46,11 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DevOpenFirstMatchDetail()
         {
             var m = LeaderboardManager.Instance.GetRecentMatches(50);
-            if (m.Count > 0) _matchDetail = m[0];
+            if (m.Count == 0) return;
+            _matchDetail = m[0];
+            // FMP_FAKE_REPLAY=1: show WATCH REPLAY with any saved replay (layout checks).
+            _matchDetailReplay = Replay.ReplayStore.FindByMatch(m[0].MatchId)
+                ?? (System.Environment.GetEnvironmentVariable("FMP_FAKE_REPLAY") != null ? System.Linq.Enumerable.FirstOrDefault(Replay.ReplayStore.List()) : null);
         }
     }
 }

@@ -39,6 +39,7 @@ public partial class Game1 : Game
 #if ANDROID
     // ── Touch Controls (Android only) ────────────────────────────────────────
     private TouchControls? _touchControls;
+    private readonly float[] _modernLaneCenters = new float[4];  // Modern Input: receptor centres, touch px
 #endif
 
     // ── Letterbox render target ───────────────────────────────────────────────
@@ -182,6 +183,8 @@ public partial class Game1 : Game
     // ── Scene objects: dynamic array of animators indexed by object index ──
     // Key = object index, matching scene.objects[i]
     private SpriteAnimator?[] _objAnimators = Array.Empty<SpriteAnimator?>();
+    private readonly CharacterSing _sing = new(); // which notes the characters are singing
+    private const int MissAnim = 5;
 
     // ── Note style (custom arrow sprites) ────────────────────────────────────
     private NoteStyle? _noteStyle;
@@ -393,6 +396,8 @@ public partial class Game1 : Game
     public static float  TouchHitboxOpacity = 0.1f;
     /// <summary>(fork) On-screen menu buttons (Android): 0 = Auto (hidden on tap-ready screens), 1 = On, 2 = Off.</summary>
     public static int    MenuButtonsMode = 0;
+    /// <summary>(fork) Settings → GAMEPLAY → Modern Input (Android): a touch column around each of your arrows (FNF Mobile style) instead of 4 equal screen strips.</summary>
+    public static bool   ModernTouchInput = false;
     // Note style name — "Default" or a folder name in mods/notestyles/
     public static string NoteStyleName     = DefaultMods.NoteStyleName;
     // NoteSplash style name — "Default" (programmatic) or a folder name in mods/notesplashes/
@@ -1005,6 +1010,13 @@ public partial class Game1 : Game
         
         // Init UI components (health bar, game over overlay, timer bar, judgement overlay, etc.)
         _healthBar = new UI.HealthBar(_pixel, _spriteBatch);
+        _healthBar.RaceInitial = (text, center, color, px) =>
+        {
+            if (_font == null) return;
+            Vector2 size = _font.MeasureUi(text);
+            float scale = px / Math.Max(1f, size.Y);
+            _spriteBatch.DrawUiString(_font, text, center - size * scale / 2f, color, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+        };
         _gameOverOverlay = new UI.GameOverOverlay(_pixel, _spriteBatch, _font);
         _timerBar = new UI.TimerBar(_pixel, _spriteBatch, _font);
         _judgementOverlay = new UI.JudgementOverlay(_spriteBatch, _font);
@@ -1194,8 +1206,12 @@ public partial class Game1 : Game
         bool windowActive = ComputeWindowActive();
 
 #if ANDROID
+        UpdateAndroidOrientation();
         // Never leave the window untouchable (see AndroidTouchGuardReady).
         if (_touchGuardFrames >= 0 && _loadState != LoadState.Finalizing) ReleaseAndroidTouchGuard();
+        // The level was dropped while its textures were still uploading (opponent left, another load).
+        if (_texturePreloadLevel != null && (_loadState != LoadState.Finalizing || !ReferenceEquals(_pendingLevel, _texturePreloadLevel)))
+            CancelTexturePreload();
 
         // Sync touch mode & screen bounds BEFORE polling TouchPanel.GetState() so gameplay hitboxes
         // match the live touch coordinate space and are already active during countdown.
@@ -1229,6 +1245,28 @@ public partial class Game1 : Game
             
             // Allow pause button even in multiplayer (Minecraft-style non-blocking pause/settings)
             _touchControls.SetHidePauseButton(false);
+
+            if (NoteRenderer.ModernLayout != ModernTouchInput)
+            {
+                // Turned on / off (pause settings): the saved Middlescroll applies again or stops
+                NoteRenderer.ModernLayout = ModernTouchInput;
+                RepositionStrumlines();
+            }
+
+            // Modern Input: touch columns follow the player's receptors (render target → touch space)
+            if (ModernTouchInput && inGameplay && _noteRenderers.Count > 0)
+            {
+                float laneW = _noteRenderers[0].LaneCenters(_modernLaneCenters);
+                var (dst, _) = ComputeLetterbox(touchW, touchH);
+                float k = dst.Width / (float)Math.Max(1, _rtWidth);
+                for (int i = 0; i < _modernLaneCenters.Length; i++)
+                    _modernLaneCenters[i] = dst.X + _modernLaneCenters[i] * k;
+                _touchControls.SetLaneColumns(_modernLaneCenters, laneW * k);
+            }
+            else
+            {
+                _touchControls.SetLaneColumns(null, 0f);
+            }
         }
 
         // Update touch controls before merging virtual keys with physical keyboard state
@@ -2123,11 +2161,21 @@ public partial class Game1 : Game
                 _levelSelector?.RefreshLevels();
             }
 
-            if (_multiplayerMenu.GameplaySettingsRequested)
+            if (_multiplayerMenu.SettingsRequest is bool onlineSettings)
             {
-                _multiplayerMenu.ConsumeGameplaySettingsRequest();
-                if (_settingsManager != null)
-                    _settingsManager.IsActive = true;
+                // From the online menu's sidebar: ONLINE SETTINGS or GAME SETTINGS (same screen, two modes)
+                int tab = _multiplayerMenu.SettingsRequestTab;
+                _multiplayerMenu.ConsumeSettingsRequest();
+                _settingsManager?.Open(onlineSettings);
+                if (tab > 0) _settingsManager?.SetTab(tab);
+            }
+
+            // WATCH REPLAY in a match's standings (leaderboard): play it, then come back here.
+            if (_multiplayerMenu.WatchReplayRequest is { } watchReplay)
+            {
+                _multiplayerMenu.ConsumeWatchReplayRequest();
+                string? replayError = StartReplay(watchReplay, returnToOnline: true);
+                if (replayError != null) _multiplayerMenu.ShowReplayError(replayError);
             }
             
             // Check if returning to freeplay
@@ -2243,7 +2291,7 @@ public partial class Game1 : Game
                     HandleSetupLevelFailure(loadEx);
                     ReleaseAndroidTouchGuard();
                 }
-                else if (_pendingLevel != null && AndroidTouchGuardReady())
+                else if (_pendingLevel != null && PendingTexturesReady() && AndroidTouchGuardReady())
                 {
                     // Regular FNMM level
                     _level        = _pendingLevel;
@@ -2438,7 +2486,10 @@ public partial class Game1 : Game
             }
 
             if (_songTransition == null)
+            {
+                UpdateReplayControls(dt, ms); // watching a replay: the controls bar (Game1.ReplayWatch.cs)
                 UpdateGameplayWorld(gameTime, dt, kb, _prevKb);
+            }
         } // end if (_level != null)
 
         // ── Song transition update (only used for end-of-song → freeplay/multiplayer) ─────
@@ -2461,6 +2512,18 @@ public partial class Game1 : Game
                     ResetWindowTitle();
                     _freeplay?.Refresh();
                     _freeplay?.ResetInputCooldown();
+                    _level = null;
+                    RefreshActiveDiscordPresence(immediate: true);
+                }
+                else if (_replayReturnToOnline)
+                {
+                    // A replay started from the online leaderboard: back to the standings it came from.
+                    _replayReturnToOnline = false;
+                    _musicInst?.Stop();
+                    _gameplayPresenceStartUtc = null;
+                    _inMultiplayer = true;
+                    ResetWindowTitle();
+                    _multiplayerMenu?.ReturnFromReplay();
                     _level = null;
                     RefreshActiveDiscordPresence(immediate: true);
                 }
@@ -2570,14 +2633,7 @@ public partial class Game1 : Game
         if (_noteRenderers != null && _noteRenderers.Count > 0)
         {
             var playerRend = _noteRenderers[0];
-            int totalNotes = playerRend.Sicks + playerRend.Goods + playerRend.Bads + playerRend.Shits + playerRend.Misses;
-            float acc = 100f;
-            if (totalNotes > 0)
-            {
-                float weightedHits = (playerRend.Sicks * 1.0f) + (playerRend.Goods * 0.75f) +
-                                     (playerRend.Bads * 0.5f) + (playerRend.Shits * 0.25f);
-                acc = (weightedHits / totalNotes) * 100f;
-            }
+            float acc = playerRend.Accuracy;
 
             Console.WriteLine($"[Game1] Match ended due to disconnect");
             Console.WriteLine($"  Your Score: {playerRend.Score} | Accuracy: {acc:F1}%");
@@ -2749,7 +2805,7 @@ public partial class Game1 : Game
             }
             else if (_countdownOverlay != null)
             {
-                bool countdownComplete = _countdownOverlay.Update(dt * _runRate, _level.Data.EffectiveBpm);
+                bool countdownComplete = _countdownOverlay.Update(dt * ClockRate, _level.Data.EffectiveBpm);
                 _songTime = _countdownOverlay.GetSongTime(_level.Data.EffectiveBpm);
                 _songBeats = _songTime / 60f * _level.Data.EffectiveBpm;
 
@@ -2773,7 +2829,7 @@ public partial class Game1 : Game
             if (!_paused)
             {
                 double elapsedSeconds = _songStopwatch.Elapsed.TotalSeconds - _pausedTime;
-                _songTime = (float)(elapsedSeconds * _runRate); // Freeplay song rate (fork)
+                _songTime = (float)(elapsedSeconds * ClockRate); // Freeplay song rate × replay watch speed (fork)
             }
 
             _songBeats = _songTime / 60f * _level.Data.EffectiveBpm;
@@ -2834,21 +2890,22 @@ public partial class Game1 : Game
 
         // ── Note renderers ───────────────────────────────────────────────
         // Song-relative timers follow the Freeplay song rate (fork; 1 outside solo play)
-        float songDt = dt * _runRate;
+        float songDt = _paused ? 0f : dt * ClockRate; // replays: nothing moves while paused from the controls
         foreach (var renderer in _noteRenderers)
             renderer.Update(NoteTime, songDt, gameplayKb, gameplayPrevKb);
 
         if (_noteRenderers.Count > 0)
             _playerMaxCombo = Math.Max(_playerMaxCombo, _noteRenderers[0].Combo);
+        UpdateReplayPlayback(dt); // replays: the other players' tracks, the score bar (fork)
 
         _particleNoteSplash?.Update(gameTime);
 
         if (_started)
         {
+            // In this order, like FMM: the notes' poses, the events, then the animations move on
+            _sing.Apply(_level, _objAnimators, NoteTime);
             _events?.Update(_songTime, songDt);
-
-            foreach (var anim in _objAnimators)
-                anim?.Update(songDt, _songTime);
+            CharacterSing.Advance(_objAnimators, songDt);
 
             _healthBar?.Update(dt, _songTime, _level.Data.EffectiveBpm);
             if (_isMultiplayerMatch && _healthBar != null && _healthBar.OpponentIcon != null)
@@ -2913,15 +2970,6 @@ public partial class Game1 : Game
         }
     }
 
-    private static float ComputeAccuracy(int sicks, int goods, int bads, int shits, int misses)
-    {
-        int totalNotes = sicks + goods + bads + shits + misses;
-        if (totalNotes <= 0) return 100f;
-        float weightedHits = (sicks * 1.0f) + (goods * 0.75f) + (bads * 0.5f) + (shits * 0.25f);
-        return (weightedHits / totalNotes) * 100f;
-    }
-
-
     /// <summary>
     /// Returns the visual left-to-right order for strumlines.
     /// Layout: opponent side on left, player (SL0) always rightmost.
@@ -2957,7 +3005,7 @@ public partial class Game1 : Game
         int sw = _rtWidth;
         float totalWidth = NoteRenderer.LANE_COUNT * NoteRenderer.LANE_WIDTH;  // 448px
         // Use smaller gap for Midlescroll (opponent arrows split around player)
-        float gap = NoteRenderer.Midlescroll ? 50f : 200f;
+        float gap = NoteRenderer.MidlescrollActive ? 50f : 200f;
         int strumlineCount = _noteRenderers.Count;
         
         // Treat as 2 strumlines if HideExtraStrumlines is enabled (classic mode)
@@ -2967,7 +3015,7 @@ public partial class Game1 : Game
         {
             _noteRenderers[0].SetXOffset(sw / 2f - totalWidth / 2f);
         }
-        else if (effectiveCount == 2 && NoteRenderer.Midlescroll)
+        else if (effectiveCount == 2 && NoteRenderer.MidlescrollActive)
         {
             // Player: centered
             _noteRenderers[0].SetXOffset(sw / 2f - totalWidth / 2f);
@@ -2984,7 +3032,7 @@ public partial class Game1 : Game
         else
         {
             // Normal layout (no midlescroll, or 3+ strumlines)
-            float playerX = NoteRenderer.Midlescroll
+            float playerX = NoteRenderer.MidlescrollActive
                 ? sw / 2f - totalWidth / 2f
                 : sw / 2f + gap / 2f;
             _noteRenderers[0].SetXOffset(playerX);
@@ -3031,9 +3079,13 @@ public partial class Game1 : Game
         try
         {
             if (DrawTestGate()) return;  // test build still gated (fork)
+            UpdateReplayStripSlide((float)gameTime.ElapsedGameTime.TotalSeconds); // before anything is placed
             DrawInternal(gameTime);
+            DrawReplayStrip(); // replays: the controls under the game picture (Game1.ReplayWatch.cs)
             DrawNoticeWindow();
 #if !ANDROID
+            DrawDevModernColumns();
+            DrawDevRoomLoading();
             DevShotAfterDraw();
 #endif
         }
@@ -3522,7 +3574,7 @@ public partial class Game1 : Game
         if (_pauseMenu != null) _pauseMenu.Selection = 0;
         _songEndDelay = 0f;
 
-        bool toFreeplay = !_isMultiplayerMatch;
+        bool toFreeplay = !_isMultiplayerMatch && !_replayReturnToOnline;
         if (_isMultiplayerMatch)
         {
             QuitRoomMatch();
@@ -3681,6 +3733,9 @@ public partial class Game1 : Game
     }
 
 
+    /// <summary>A vertical level (<c>landscape: false</c>) is loaded: 720×1280 picture and its own HUD layout.</summary>
+    public static bool PlayingVertical => Instance?._level?.Scene.Landscape == false;
+
     private float GetBaseW() => _level?.Scene.Landscape == true ? 2160f : 1920f;
     private float GetBaseH() => _level?.Scene.Landscape == true ? 1920f : 2160f;
 
@@ -3753,8 +3808,7 @@ public partial class Game1 : Game
         // Usar CameraManager para construir la matriz con zoom beat-synced
         return _cameraManager?.BuildCameraMatrix(
             sw, sh, 
-            _events.Camera,
-            _events.HasCameraEvents
+            _events.Camera
         ) ?? Matrix.Identity;
     }
 
@@ -3818,17 +3872,6 @@ public partial class Game1 : Game
             _spriteBatch, _level, _objAnimators, _events, _cameraManager,
             sw, sh, camMatrix, null, includeFixedOverlays: true, outputTransform: RtScaleMatrix,
             aboveHudPass: true);
-    }
-
-    /// <summary>
-    /// Camera-independent matrix for fixed world-coord objects.
-    /// Same pixel scale as the world camera but pivoted at world center — no pan/shake.
-    /// </summary>
-    private Matrix BuildFixedMatrix(int sw, int sh)
-    {
-        bool isLandscape = _level?.Scene.Landscape == true;
-        float camScale = _events?.Camera.Scale ?? 1f;
-        return _cameraManager?.BuildFixedMatrix(sw, sh, isLandscape, camScale) ?? Matrix.Identity;
     }
 
     /// <summary>
@@ -3927,7 +3970,8 @@ public partial class Game1 : Game
             // Opponent strumline (1): use multiplayer ghost/visibility settings when in multiplayer
             else if (i == 1)
             {
-                _noteRenderers[i].Alpha = GetOpponentStrumlineAlpha() * GuiArrowsAlpha(i);
+                // Vertical levels: never drawn, like in Funky Maker Mobile (there is no room for it)
+                _noteRenderers[i].Alpha = PlayingVertical ? 0f : GetOpponentStrumlineAlpha() * GuiArrowsAlpha(i);
             }
             // Player strumline (0): respect HidePlayerStrumline setting in single-player
             else if (i == 0 && NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch)

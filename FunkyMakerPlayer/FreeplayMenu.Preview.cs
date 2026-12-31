@@ -271,7 +271,11 @@ public partial class FreeplayMenu
                     {
                         for (int i = 0; i < QueuedBuffers; i++) SubmitBuffer();
                         _inst.Volume = 0f;
+                        // MonoGame reuses OpenAL sources and never resets a dynamic instance's pitch: without
+                        // this, the music keeps the rate of the last song played at another speed.
+                        _inst.Pitch = 0f;
                         _inst.Play();
+                        _inst.Pitch = 0f;
                         Started = true;
                     }
                     Fade = Math.Min(1f, Fade + dt / PreviewFadeIn);

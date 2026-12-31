@@ -56,14 +56,14 @@ public partial class Game1
     /// the extra strumlines (2+) are always hidden there (the CPU still plays them), whatever each
     /// player chose.
     /// </summary>
-    private bool HideExtras => HideExtraStrumlines || _isMultiplayerMatch;
+    private bool HideExtras => HideExtraStrumlines || _isMultiplayerMatch || IsRoomReplay;
 
     /// <summary>
     /// Accuracy reported online. 100 % has to be earned: with no judged notes at all (an empty chart
-    /// on your side, or nothing played yet) it is 0 %, not the 100 % <see cref="ComputeAccuracy"/> gives.
+    /// on your side, or nothing played yet) it is 0 %, also in old replays.
     /// </summary>
     private static float MatchAccuracy(NoteRenderer r) =>
-        r.Sicks + r.Goods + r.Bads + r.Shits + r.Misses == 0 ? 0f : ComputeAccuracy(r.Sicks, r.Goods, r.Bads, r.Shits, r.Misses);
+        r.Sicks + r.Goods + r.Bads + r.Shits + r.Misses == 0 ? 0f : r.Accuracy;
 
     private static int MatchMisses(NoteRenderer r) => r.Misses;
 
@@ -74,7 +74,7 @@ public partial class Game1
     /// </summary>
     private int TeamsChartFor(int chartIndex)
     {
-        if (!_isMultiplayerMatch || _roomMatch?.Mode != Protocol.ModeTeams || _level == null || _level.IsOsu) return chartIndex;
+        if (CurrentRoomMode != Protocol.ModeTeams || _level == null || _level.IsOsu) return chartIndex; // live or replayed
         if (chartIndex is not (0 or 1) || _level.Data.Strumlines.Count < 2) return chartIndex;
         bool HasNotes(int c) => _level.Data.Strumlines[c].Any(lane => lane.Count > 0);
         int other = 1 - chartIndex;
@@ -307,6 +307,7 @@ public partial class Game1
         if (_roomMatch == null || _level == null || _noteRenderers.Count == 0) return;
         long a = NoteRenderer.MaxScoreForChart(_level, 0), b = NoteRenderer.MaxScoreForChart(_level, 1);
         _perfectScore = Math.Max(1, Math.Max(a, b));
+        _raceTotal = Math.Max(1, NoteRenderer.MaxScoreForChart(_level, myChartIndex));
 
         var me = _noteRenderers[0];
         if (_onlineSpectating)
@@ -380,19 +381,8 @@ public partial class Game1
     /// <summary>Makes the characters of the chart on strumline <paramref name="sl"/> sing a lane.</summary>
     private void AnimateRemoteSing(int sl, int lane, float holdEnd)
     {
-        if (_objAnimators == null || _level == null) return;
-        var objs = _level.Scene?.Objects;
-        if (objs == null) return;
         int chart = sl == 0 ? _multiplayerPlayerRole - 1 : 2 - _multiplayerPlayerRole;
-        for (int j = 0; j < objs.Count && j < _objAnimators.Length; j++)
-        {
-            if ((int)objs[j].StrumLine != chart) continue;
-            var anim = _objAnimators[j];
-            if (anim == null || anim.BlocksNoteAt(_songTime, 2f * NoteRenderer.HIT_WINDOW)) continue;
-            int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
-            anim.SetAnimation(singAnim, setByEvent: false);
-            if (holdEnd > 0f) anim.HoldUntil = holdEnd;
-        }
+        _sing.Note(chart, lane, holdEnd);
     }
 
     // ══════════════════════════════════════════════════════════════════════
@@ -427,6 +417,8 @@ public partial class Game1
         string me = room.YouId;
         bool serverMatch = room.State?.Match?.MatchId == _roomMatch.MatchId;
         _scoreList.Clear();
+        _raceRunners.Clear();
+        string pov = _onlineSpectating ? (_focusPlayerId ?? "") : me;
         var scores = new Dictionary<string, long>();
         foreach (var a in _roomMatch.Players)
         {
@@ -473,35 +465,51 @@ public partial class Game1
                 UI.UiSfx.Play(UI.UiSound.Error);
             }
             _scoreList.Add(new MatchScoreEntry(room.NameOf(a.PlayerId), room.HueOf(a.PlayerId), score, misses, a.PlayerId == me, a.Team, gone));
+            if (LiveRace)
+                _raceRunners.Add((a.PlayerId, room.NameOf(a.PlayerId), room.HueOf(a.PlayerId), RaceAvatar(a.PlayerId), score, a.PlayerId == pov, gone));
         }
         // Players who left go to the bottom (they're ranked last too).
         _scoreList.Sort((x, y) => x.Gone != y.Gone ? x.Gone.CompareTo(y.Gone) : y.Score.CompareTo(x.Score));
 
         // Health bar: score difference from the point of view of strumline 0's player.
-        string pov = _onlineSpectating ? (_focusPlayerId ?? "") : me;
+        // Mirror (free-for-all): the race track with everyone's avatar instead.
+        if (LiveRace) UpdateRace(_raceRunners, dt, snap: false);
+        else if (_healthBar != null) _healthBar.Race = null;
         long diff = ScoreDifference(pov, scores);
-        float scale = Math.Max(1500f, _perfectScore * 0.12f);
-        float target = 0.5f + 0.5f * Math.Clamp(diff / scale, -1f, 1f);
-        if (_healthBar != null)
-            _healthBar.Health = MathHelper.Lerp(_healthBar.Health, Math.Clamp(target, 0.02f, 0.98f), 1f - MathF.Exp(-6f * dt));
-        // Icons: the losing side shows its "losing" frame.
-        _opponentHealth = 1f - (_healthBar?.Health ?? 0.5f);
+        ApplyScoreBar(diff, dt);
     }
 
     /// <summary>
-    /// Versus: you − the other player. Teams: your team's average − the other team's. Mirror: you −
-    /// the leader (or − the runner-up when you lead).
+    /// Health bar = score difference (+ = strumline 0's side ahead), eased toward it; <paramref name="snap"/>
+    /// puts it there at once (replay seeking). Icons: the losing side shows its "losing" frame.
     /// </summary>
-    private long ScoreDifference(string pov, Dictionary<string, long> scores)
+    private void ApplyScoreBar(long diff, float dt, bool snap = false)
     {
-        if (_roomMatch == null || !scores.TryGetValue(pov, out long mine)) return 0;
-        switch (_roomMatch.Mode)
+        float scale = Math.Max(1500f, _perfectScore * 0.12f);
+        float target = Math.Clamp(0.5f + 0.5f * Math.Clamp(diff / scale, -1f, 1f), 0.02f, 0.98f);
+        if (_healthBar != null)
+            _healthBar.Health = snap ? target : MathHelper.Lerp(_healthBar.Health, target, 1f - MathF.Exp(-6f * dt));
+        _opponentHealth = 1f - (_healthBar?.Health ?? 0.5f);
+    }
+
+    private long ScoreDifference(string pov, Dictionary<string, long> scores) =>
+        _roomMatch == null ? 0 : ScoreDifference(_roomMatch.Mode, _roomMatch.Players.Select(p => (p.PlayerId, p.Team)).ToList(), pov, scores);
+
+    /// <summary>
+    /// Versus: you − the other player. Teams: your team's average − the other team's. Mirror: you −
+    /// the leader (or − the runner-up when you lead). <paramref name="scores"/> holds the players still
+    /// in the match (live) or with a recording (replays).
+    /// </summary>
+    private static long ScoreDifference(string mode, IReadOnlyList<(string Id, int Team)> players, string pov, Dictionary<string, long> scores)
+    {
+        if (!scores.TryGetValue(pov, out long mine)) return 0;
+        switch (mode)
         {
             case Protocol.ModeTeams:
             {
-                int team = MyTeam(pov);
-                var mineT = _roomMatch.Players.Where(p => p.Team == team).Select(p => scores.GetValueOrDefault(p.PlayerId)).ToList();
-                var other = _roomMatch.Players.Where(p => p.Team != team).Select(p => scores.GetValueOrDefault(p.PlayerId)).ToList();
+                int team = players.FirstOrDefault(p => p.Id == pov).Team;
+                var mineT = players.Where(p => p.Team == team).Select(p => scores.GetValueOrDefault(p.Id)).ToList();
+                var other = players.Where(p => p.Team != team).Select(p => scores.GetValueOrDefault(p.Id)).ToList();
                 double a = mineT.Count > 0 ? mineT.Average() : 0, b = other.Count > 0 ? other.Average() : 0;
                 return (long)Math.Round(a - b);
             }
@@ -650,14 +658,15 @@ public partial class Game1
         _perfectScore = 1;
         _scoreList.Clear();
         _goneAnnounced.Clear();
+        ResetRace();
         _roomStateTimer = 0f;
         _lastLocalHitLane = -1;
     }
 
-    /// <summary>Score list for duel replays (both tracks are on screen).</summary>
+    /// <summary>Score list: live room matches and room replays (everyone), older duel replays (both tracks).</summary>
     private IReadOnlyList<MatchScoreEntry>? CurrentScoreList()
     {
-        if (_isMultiplayerMatch) return _scoreList;
+        if (_isMultiplayerMatch || IsRoomReplay) return _scoreList;
         if (IsDuelReplay && _noteRenderers.Count > 1 && _activeReplay != null)
         {
             var list = new List<MatchScoreEntry>
