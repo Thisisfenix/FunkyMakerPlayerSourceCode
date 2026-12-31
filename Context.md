@@ -49,8 +49,8 @@ FunkyMaker Mobile. It loads `.FNMM` archives (ZIP) and older `.rar` exports,
 plays the chart, renders the scene/events, and supports mods, a chart editor,
 multiplayer, and desktop (Windows/Linux) + Android builds.
 
-- Current version: **0.5.1** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
-  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 9; upstream
+- Current version: **0.5.2** (`FunkyMakerPlayer/version.txt`, csproj `<Version>` /
+  `<AssemblyVersion>` / Android `ApplicationDisplayVersion` (+ version code 10; upstream
   used 7 for 0.4.9)). The
   updater compares the assembly version with the latest GitHub release, so bump
   all of them together.
@@ -78,8 +78,8 @@ multiplayer, and desktop (Windows/Linux) + Android builds.
   single `TouchControls` shared with the online menu via `SetSharedTouchControls`, `PointerInput.RawTouches`
   so TouchPanel isn't read twice, no click after a drag; Android mods folder rescan after picking it;
   `AntiGravedad` default note style).
-  2026-12-28: upstream `3a58769` (0.5.1) integrated **in the working copy, without a merge commit** (git still shows 2
-  commits behind): version, release packaging notes, GUI alpha clamp. Its easing formulas were not taken (see Easings, §7.3).
+  2026-12-28: upstream `3a58769` (0.5.1) integrated (by hand; the real merge commit is from
+  2026-12-31, in 0.5.2): version, release packaging notes, GUI alpha clamp. Its easing formulas were not taken (see Easings, §7.3).
 - Main project: `FunkyMakerPlayer/FunkyMakerPlayer.csproj`
 - Target frameworks: `net10.0;net10.0-android`
 - Tested SDK at time of writing: **.NET SDK 10.0.404** (`dotnet --version`).
@@ -420,7 +420,7 @@ Read `FunkyMakerPlayer/FunkyMakerPlayer.csproj` before changing build behavior.
 | `OutputType` | `Exe` (`WinExe` for Windows Release) |
 | `TargetFrameworks` | `net10.0;net10.0-android` |
 | `RollForward` | `Major` |
-| `Version` / `AssemblyVersion` | `0.5.1` |
+| `Version` / `AssemblyVersion` | `0.5.2` |
 | `Nullable` | `enable` |
 | `ImplicitUsings` | `disable` |
 | `PublishReadyToRun` / `TieredCompilation` | `false` |
@@ -506,7 +506,7 @@ dotnet publish FunkyMakerPlayer\FunkyMakerPlayer.csproj -f net10.0-android -c Re
 - Keystore expected at `FunkyMakerPlayer\..\funkymakergame.keystore`
   (repository root), alias `funkymakergame`.
 - Package id: `com.funkymakergame.player`; title `FunkyMaker Player`;
-  `ApplicationVersion=9`, `AndroidVersionCode=9`, display version `0.5.1`.
+  `ApplicationVersion=10`, `AndroidVersionCode=10`, display version `0.5.2`.
 - `SupportedOSPlatformVersion=29`; Release ABIs `arm64-v8a;x86_64`. A 64-bit APK will not
   install on a 32-bit-only phone (`INSTALL_FAILED_NO_MATCHING_ABIS`); 32-bit needs the separate
   Mono build in §1 (CoreCLR has no android-arm runtime). minSdk 29 = Android 10+ only.
@@ -537,7 +537,7 @@ commands. Run them **one after another** (two builds at once make the `mgcb` ste
   dotnet publish FunkyMakerPlayer/FunkyMakerPlayer.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -m:1 -p:UseMonoRuntime=true -p:PublishTrimmed=false "-p:RuntimeIdentifiers=\"android-arm;android-x86\""
   ```
 - The two zip names are fixed: `Updater.cs` (`WinAsset` / `LinuxAsset`) looks for them in the GitHub release.
-- Version code: 0.5.0 = 8, 0.5.1 = 9. Android needs it to grow with every release.
+- Version code: 0.5.0 = 8, 0.5.1 = 9, 0.5.2 = 10. Android needs it to grow with every release.
 
 ### Test builds (fork, 2026-11-20)
 
